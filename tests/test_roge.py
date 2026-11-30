@@ -1,8 +1,8 @@
-"""Checks of stlrocket/roge_baseline.py.
+"""Checks of baselines/classification/roge.py.
 
-    python tests/test_roge_baseline.py        (or pytest tests/)
+    python tests/test_roge.py        (or pytest tests/)
 
-Needs the roge package (see stlrocket/roge_baseline.py).
+Needs the roge package (see baselines/classification/roge.py).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from stlrocket import roge_baseline as rb
+from baselines.classification import roge as rb
 
 
 def test_lazy_templates_match_roge():

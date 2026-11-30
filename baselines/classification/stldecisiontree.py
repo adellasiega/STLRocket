@@ -41,10 +41,10 @@ import numpy as np
 from sklearn.metrics import balanced_accuracy_score
 from torcheck.stl import And, Atom, Eventually, Globally, Not, Or
 
-from .formula_sampler import F0
+from stlrocket.formula_sampler import F0
 
 KINDS = ("F", "G", "GF", "FG")
-# the depth grid of stl_tree (stlrocket.tree.DEPTHS); None: grown until the leaves are pure
+# the depth grid of stl_tree (baselines.classification.tree.DEPTHS); None: grown until the leaves are pure
 # or no split lowers the impurity, with UNLIMITED_DEPTH only as a safety cap
 DEPTHS = (1, 3, 5, 7, None)
 UNLIMITED_DEPTH = 20

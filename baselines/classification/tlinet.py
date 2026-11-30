@@ -67,8 +67,8 @@ import torch.nn as nn
 from sklearn.metrics import balanced_accuracy_score
 from torcheck.stl import Atom, Eventually, Globally
 
-from .bombara import _and, _or
-from .formula_sampler import F0
+from .stldecisiontree import _and, _or
+from stlrocket.formula_sampler import F0
 
 # n_clauses of the candidate architectures, simplest first (CV ties go to the earlier one):
 # None is the authors' Model1 (one clause), m their Model2 with m clauses

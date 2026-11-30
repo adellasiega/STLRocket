@@ -1,6 +1,6 @@
 #!/bin/bash
 # STLRocket vs the decision tree of STL primitives of Bombara and Belta 2021
-# (stlrocket/bombara.py) on the 10 ablation datasets, 10 runs each, as a SLURM array of
+# (baselines/classification/stldecisiontree.py) on the 10 ablation datasets, 10 runs each, as a SLURM array of
 # scripts/run_comparison.sh. Both methods run in the same task (same node, same 4 CPUs),
 # so their times are comparable. Then:
 #   python scripts/compare_bombara.py --res_dir results/comparison_bombara

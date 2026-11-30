@@ -16,7 +16,7 @@ Methods (METHODS):
                      stratified CV on balanced accuracy, cut_point standard errors)
   stl_tree           DecisionTreeClassifier(class_weight="balanced") on the same STL feature
                      matrix as stlrocket (built once per run and shared), max_depth in
-                     stlrocket.tree.DEPTHS (1, 3, 5, 7 or unlimited) chosen by CV on balanced
+                     baselines.classification.tree.DEPTHS (1, 3, 5, 7 or unlimited) chosen by CV on balanced
                      accuracy over the same folds, ties to the shallower tree
   stl_ridge          ablation: the same STL feature matrix with the classifier of
                      MiniRocketClassifier, StandardScaler(with_mean=False) and
@@ -31,9 +31,9 @@ Methods (METHODS):
                      probabilities summed as in aeon's ClassifierChannelEnsemble; recorded
                      as "mode"
   bombara            decision tree of STL primitives learned from the series, after Bombara and
-                     Belta 2021 (stlrocket.bombara): primitives P1 and P2, multiclass information
+                     Belta 2021 (baselines.classification.stldecisiontree): primitives P1 and P2, multiclass information
                      gain on balanced class weights, PSO (--pso_particles, --pso_iter) over the
-                     time parameters with the exact threshold; max depth in bombara.DEPTHS
+                     time parameters with the exact threshold; max depth in stldecisiontree.DEPTHS
                      (1, 3, 5, 7 or unlimited, as stl_tree) chosen by CV on balanced accuracy
                      over the same folds, ties to the shallower tree
   minirocket_lasso   ablation: aeon MiniRocket transform fitted on train, each feature
@@ -42,21 +42,21 @@ Methods (METHODS):
                      stlrocket; only the feature map differs
   catch22            aeon Catch22Classifier, default parameters (catch24 features per channel,
                      random forest)
-  tlinet             TLINet, after Li, Cai, Vasile and Tron 2023 (stlrocket.tlinet): STL formula
+  tlinet             TLINet, after Li, Cai, Vasile and Tron 2023 (baselines.classification.tlinet): STL formula
                      learned end to end by gradient descent, 3 predicates per variable, one-vs-rest
                      with class-balanced hinge, prediction by the authors' evaluation of the hard
                      network (the exact STL semantics of its formulas recorded as bacc_*_exact);
                      architecture in tlinet.ARCHITECTURES (one clause, or two layers of 2
                      or 4 clauses) chosen by CV on balanced accuracy over the same folds, ties to
                      the simpler one; --tlinet_epochs epochs (500, the authors')
-  roge               ROGE, after Nenzi, Silvetti, Bartocci and Bortolussi 2018 (stlrocket.roge_baseline,
+  roge               ROGE, after Nenzi, Silvetti, Bartocci and Bortolussi 2018 (baselines.classification.roge,
                      the roge package unchanged): one STL formula per binary problem, by a genetic
                      algorithm on the structure and GP-UCB on the parameters maximizing the
                      discrimination G, then the threshold shift; one-vs-rest, a series to the class
                      of largest robustness (two classes: one formula for class 1); its default
                      settings (--roge_ng generations), population capped at --roge_ne_max by
                      sampling the templates; no CV (no capacity hyperparameter)
-  ztime              Z-Time (stlrocket.ztime_baseline, the authors' code from ZTIME_DIR): its
+  ztime              Z-Time (baselines.classification.ztime, the authors' code from ZTIME_DIR): its
                      randomized search over 5 configurations on a 67/33 train holdout, then
                      refitted on the whole train set; records the chosen configuration
 
@@ -70,7 +70,7 @@ Written to OUT_DIR/<dataset>/run<r>/:
   formulas.pkl.gz,   the formula bank and feature scales (sigma) of the run, written with the
   bank_stats.npz     STL features
   stl_tree.pkl       the fitted tree, which with the bank gives the STL formula of each leaf
-                     (stlrocket.tree.path_formulas)
+                     (baselines.classification.tree.path_formulas)
   bombara_tree.json  the fitted Bombara tree: every node's split (primitive kind, variable,
                      time parameters, threshold) and weighted class counts
   tlinet_formulas.json  the STL formula of every TLINet model (one per class, or one for class
@@ -100,12 +100,12 @@ from sklearn.utils.class_weight import compute_sample_weight
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from stlrocket import bombara
+from baselines.classification import stldecisiontree
 from stlrocket.classifier import available_cpus, cv_splitter, train_classifier
 from stlrocket.config import ExperimentConfig
 from stlrocket.data import load_dataset
 from stlrocket.features import build_formula_bank
-from stlrocket.tree import train_tree
+from baselines.classification.tree import train_tree
 
 ROCKET_MIN_LENGTH = 9   # shortest series MiniRocket accepts
 # MultiRocket also reads the first-order difference of each series, one step shorter: aeon
@@ -200,17 +200,17 @@ def run_stl_tree(ctx) -> dict:
 
 def run_bombara(ctx) -> dict:
     args, X_tr, y_tr, seed = ctx["args"], ctx["X_tr"], ctx["y_tr"], ctx["seed"]
-    cfg = bombara.PSOConfig(n_particles=args.pso_particles, n_iter=args.pso_iter)
+    cfg = stldecisiontree.PSOConfig(n_particles=args.pso_particles, n_iter=args.pso_iter)
     t = time.perf_counter()
     folds = list(cv_splitter(y_tr, args.cv, seed).split(X_tr, y_tr))
-    depth, cv_bacc = bombara.choose_depth(X_tr, y_tr, folds, seed, cfg=cfg, n_jobs=ctx["n_jobs"])
-    tree = bombara.fit_tree(X_tr, y_tr, depth, seed, cfg, ctx["n_jobs"])
+    depth, cv_bacc = stldecisiontree.choose_depth(X_tr, y_tr, folds, seed, cfg=cfg, n_jobs=ctx["n_jobs"])
+    tree = stldecisiontree.fit_tree(X_tr, y_tr, depth, seed, cfg, ctx["n_jobs"])
     fit_s = time.perf_counter() - t
     (ctx["out"] / "bombara_tree.json").write_text(json.dumps(tree.to_json()))
     t = time.perf_counter()
     p_te = tree.predict(ctx["X_te"])
     predict_s = time.perf_counter() - t
-    sizes = bombara.formula_sizes(tree)
+    sizes = stldecisiontree.formula_sizes(tree)
     return {**scores(y_tr, tree.predict(X_tr), ctx["y_te"], p_te),
             "fit_s": fit_s, "predict_s": predict_s, "max_depth": depth, "depth": tree.depth(),
             "n_leaves": tree.n_leaves(), "formula_size": int(sum(sizes)), "class_formula_sizes": sizes,
@@ -218,7 +218,7 @@ def run_bombara(ctx) -> dict:
 
 
 def run_tlinet(ctx) -> dict:
-    from stlrocket import tlinet
+    from baselines.classification import tlinet
     args, X_tr, y_tr, seed = ctx["args"], ctx["X_tr"], ctx["y_tr"], ctx["seed"]
     cfg = tlinet.TLINetConfig(epochs=args.tlinet_epochs)
     t = time.perf_counter()
@@ -241,11 +241,11 @@ def run_tlinet(ctx) -> dict:
 
 
 def run_roge(ctx) -> dict:
-    from stlrocket import roge_baseline
+    from baselines.classification import roge
     args, X_tr, y_tr = ctx["args"], ctx["X_tr"], ctx["y_tr"]
-    opts = roge_baseline.ROGEOptions(ng=args.roge_ng, ne_max=args.roge_ne_max)
+    opts = roge.ROGEOptions(ng=args.roge_ng, ne_max=args.roge_ne_max)
     t = time.perf_counter()
-    clf = roge_baseline.ROGEClassifier(opts, ctx["seed"], ctx["n_jobs"]).fit(X_tr, y_tr)
+    clf = roge.ROGEClassifier(opts, ctx["seed"], ctx["n_jobs"]).fit(X_tr, y_tr)
     fit_s = time.perf_counter() - t
     (ctx["out"] / "roge_formulas.json").write_text(json.dumps(clf.to_json(), indent=1))
     t = time.perf_counter()
@@ -318,7 +318,7 @@ def make_catch22(ctx):
 
 
 def run_ztime(ctx) -> dict:
-    from stlrocket.ztime_baseline import ZTimeClassifier
+    from baselines.classification.ztime import ZTimeClassifier
     clf = ZTimeClassifier(random_state=ctx["seed"])
     res = run_aeon(ctx, lambda _: (clf, {}))
     return {**res, "search_s": clf.search_s_, "params": clf.params_, "search": clf.search_,
@@ -464,8 +464,8 @@ def main():
     p.add_argument("--base_seed", type=int, default=0)
     p.add_argument("--device", default="cpu")
     p.add_argument("--n_jobs", type=int, default=available_cpus())
-    p.add_argument("--pso_particles", type=int, default=bombara.PSOConfig.n_particles, help="bombara: swarm size")
-    p.add_argument("--pso_iter", type=int, default=bombara.PSOConfig.n_iter, help="bombara: PSO iterations")
+    p.add_argument("--pso_particles", type=int, default=stldecisiontree.PSOConfig.n_particles, help="bombara: swarm size")
+    p.add_argument("--pso_iter", type=int, default=stldecisiontree.PSOConfig.n_iter, help="bombara: PSO iterations")
     p.add_argument("--tlinet_epochs", type=int, default=500, help="tlinet: training epochs")
     p.add_argument("--roge_ng", type=int, default=3, help="roge: generations")
     p.add_argument("--roge_ne_max", type=int, default=54,

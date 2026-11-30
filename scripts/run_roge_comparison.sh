@@ -1,5 +1,5 @@
 #!/bin/bash
-# ROGE (stlrocket.roge_baseline, method "roge" of scripts/run_comparison.py) on 30 resamples of
+# ROGE (baselines.classification.roge, method "roge" of scripts/run_comparison.py) on 30 resamples of
 # every dataset, as SLURM arrays of scripts/run_comparison.sh, into the same output directory as
 # scripts/run_resample_comparison.sh (run r: resample r, seed r). Then:
 #   python scripts/plot_comparison.py --res_dir results/comparison_resamples

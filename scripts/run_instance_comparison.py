@@ -27,7 +27,7 @@ Global explanations, per class predicted on train:
   <instance method>  the greedy cover (instance_rules.select_disjuncts, --min_new_share) of the
                      method's explanations of the train series, made distinct by covered set
                      (shorter, then more TP)
-  tree, ripper       global surrogates trained on the model's predictions (global_baselines)
+  tree, ripper       global surrogates trained on the model's predictions (baselines.explanation.surrogates)
 
     python scripts/run_instance_comparison.py --datasets ERing --runs 0 1
 
@@ -88,8 +88,8 @@ from stlrocket.data import load_dataset
 from stlrocket.features import build_formula_bank
 from stlrocket.classifier import train_classifier
 from stlrocket import instance_rules as ir
-from stlrocket.abductive import MarginalSampler, axp, inflated_axp, probabilistic_inflated_axp
-from stlrocket.global_baselines import ripper_surrogate, tree_surrogate
+from baselines.explanation.abductive import MarginalSampler, axp, inflated_axp, probabilistic_inflated_axp
+from baselines.explanation.surrogates import ripper_surrogate, tree_surrogate
 
 SPLITS = ("train", "test")
 METHODS = ("stlrocket", "axp", "iaxp", "piaxp", "lore", "anchors")
@@ -318,7 +318,7 @@ def global_scores(rules: list[dict], pred_tr: np.ndarray, pred_te: np.ndarray, m
 
 
 def surrogate_scores(sur: dict, pred_tr: np.ndarray, pred_te: np.ndarray) -> list[dict]:
-    """global_scores for a global surrogate (global_baselines): its OR for each class."""
+    """global_scores for a global surrogate (baselines.explanation.surrogates): its OR for each class."""
     out = []
     for k in np.unique(np.r_[pred_tr, pred_te]):
         c = sur["classes"].get(int(k))

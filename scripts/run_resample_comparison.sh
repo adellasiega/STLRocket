@@ -12,7 +12,7 @@
 #            on the largest datasets it can take days (their own timings: 42 h for a single
 #            configuration on PEMS-SF), so pass a longer limit with ZTIME_SBATCH
 #   bombara  hours per run on the largest datasets; extra options with BOMBARA_SBATCH
-#   tlinet   TLINet (stlrocket.tlinet): 3 architectures x CV folds + refit, 500 epochs each;
+#   tlinet   TLINet (baselines.classification.tlinet): 3 architectures x CV folds + refit, 500 epochs each;
 #            hours on the many-channel or long datasets; extra options with TLINET_SBATCH
 # ROGE has its own submit script, with per-dataset resources: scripts/run_roge_comparison.sh
 # Results are per (dataset, resample, method) and complete methods are skipped, so

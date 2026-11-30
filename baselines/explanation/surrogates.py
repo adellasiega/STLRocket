@@ -18,7 +18,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .tree import path_literals, train_tree
+from baselines.classification.tree import path_literals, train_tree
 
 
 def tree_surrogate(F: dict, S: np.ndarray, pred: dict, cv: int, seed: int, n_jobs: int = 1) -> dict:

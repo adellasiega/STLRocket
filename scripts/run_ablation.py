@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """
 Validation-only ablation over depth_max, number of formulas M, until_weight,
-correlation-filter threshold, threshold calibration, first-difference channels and
+correlation-filter threshold, first-difference channels and
 fit_intercept. The TEST split is never loaded.
 
 For each dataset and run, the TRAIN split is divided into fit/validation with a
@@ -9,11 +9,10 @@ stratified split seeded by base_seed + run. All configurations in a run share th
 split and the formula seed, so results are paired across configurations.
 
 Features are built once per (dataset, run, depth_max, until_weight, corr_threshold,
-calibrate, diff_channels) at max(M): the sampler draws formulas i.i.d. from one seeded stream, the
-correlation filter is greedy in stream order, calibration draws from its own stream in
-formula order and features are standardized per column, so the first M columns are exactly the
+diff_channels) at max(M): the sampler draws formulas i.i.d. from one seeded stream, the
+correlation filter is greedy in stream order and features are standardized per column, so the first M columns are exactly the
 M-formula bank. The series are standardized per variable on the fit part, which is also
-all the filter and calibration look at. fit_intercept does
+all the filter looks at. fit_intercept does
 not affect features, so both values reuse the same matrix.
 
 Rows are appended to the CSV as soon as they are computed, so partial results survive.
@@ -52,7 +51,7 @@ from stlrocket.classifier import (train_classifier, evaluate_classifier, selecti
 
 ROW_FIELDS = [
     "dataset", "run", "seed", "val_ratio", "depth_max", "n_formulas", "until_weight",
-    "corr_threshold", "n_sampled", "n_bank", "calibrate", "diff_channels",
+    "corr_threshold", "n_sampled", "n_bank", "diff_channels",
     "fit_intercept", "val_balanced_accuracy", "fit_balanced_accuracy", "n_selected",
     # Lambda selection: the selected (1-SE) lambda vs the one with the best CV score.
     "val_balanced_accuracy_cvmax", "n_selected_cvmax", "lambda_index", "lambda_index_cvmax",
@@ -62,7 +61,7 @@ ROW_FIELDS = [
 
 # Columns identifying a fitted model, repeated in every line of OUTPUT.paths.jsonl.
 PATH_KEYS = ["dataset", "run", "seed", "val_ratio", "depth_max", "n_formulas", "until_weight",
-             "corr_threshold", "calibrate", "diff_channels", "fit_intercept"]
+             "corr_threshold", "diff_channels", "fit_intercept"]
 
 # train_classifier never uses fewer than 3 CV folds, so each class needs at least
 # 3 samples in the fit part.
@@ -92,7 +91,7 @@ def add_first_difference(X: np.ndarray) -> np.ndarray:
 
 
 def make_config(args, dataset: str, n_formulas: int, depth_max: int,
-                until_weight: float, fit_intercept: bool, calibrate: bool = False) -> ExperimentConfig:
+                until_weight: float, fit_intercept: bool) -> ExperimentConfig:
     return ExperimentConfig(
         dataset=dataset,
         n_formulas=n_formulas,
@@ -108,7 +107,6 @@ def make_config(args, dataset: str, n_formulas: int, depth_max: int,
         base_seed=args.base_seed,
         output_dir=str(Path(args.output).parent),
         device=args.device,
-        calibrate_thresholds=calibrate,
     )
 
 
@@ -150,10 +148,10 @@ def run_dataset(args, dataset: str, writer, f, f_paths) -> None:
             continue
 
         for depth_max in args.depths:
-            for until_weight, corr_threshold, calibrate, diff in itertools.product(
-                    args.until_weights, args.corr_thresholds, args.calibrate, args.diff_channels):
+            for until_weight, corr_threshold, diff in itertools.product(
+                    args.until_weights, args.corr_thresholds, args.diff_channels):
                 X_fit, X_val = standardize_series(X_by_diff[diff][fit_idx], X_by_diff[diff][val_idx])
-                cfg = make_config(args, dataset, M_max, depth_max, until_weight, True, calibrate)
+                cfg = make_config(args, dataset, M_max, depth_max, until_weight, True)
                 t0 = time.perf_counter()
                 if corr_threshold is None:
                     _, F_fit, F_val, _ = build_formula_bank(X_fit, X_val, y_fit, cfg, seed)
@@ -177,7 +175,6 @@ def run_dataset(args, dataset: str, writer, f, f_paths) -> None:
                             "n_sampled": n_sampled,
                             # Formulas actually in the bank: below M if the filter ran out of rounds.
                             "n_bank": min(M, F_fit.shape[1]),
-                            "calibrate": calibrate,
                             "diff_channels": diff,
                             "fit_intercept": fit_intercept,
                             # Bank built once at M_max; cost is linear in M.
@@ -211,7 +208,7 @@ def run_dataset(args, dataset: str, writer, f, f_paths) -> None:
                         except Exception as e:
                             row["status"] = f"error: {type(e).__name__}: {e}"
                         write(row)
-                        print(f"{dataset} run={run} depth={depth_max} until={until_weight} corr={corr_threshold} calib={calibrate} diff={diff} "
+                        print(f"{dataset} run={run} depth={depth_max} until={until_weight} corr={corr_threshold} diff={diff} "
                               f"M={M} intercept={fit_intercept} -> "
                               f"val={row.get('val_balanced_accuracy')} [{row['status']}]", flush=True)
 
@@ -244,8 +241,6 @@ def parse_args() -> argparse.Namespace:
     # Resampling rounds of the filter (max(M) formulas each at most): it stops short of M
     # kept formulas once they are spent, see n_bank.
     p.add_argument("--corr_max_rounds", type=int, default=20)
-    # Calibrate atom thresholds of multi-atom formulae on the fit part (features.calibrate_thresholds).
-    p.add_argument("--calibrate", type=str2bool, nargs="+", default=[False])
     # Append the first difference of every channel (add_first_difference).
     p.add_argument("--diff_channels", type=str2bool, nargs="+", default=[False])
     p.add_argument("--fit_intercept", type=str2bool, nargs="+", default=[True, False])

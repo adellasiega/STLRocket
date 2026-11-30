@@ -1,6 +1,6 @@
-"""Checks of stlrocket/bombara.py on synthetic data.
+"""Checks of baselines/classification/stldecisiontree.py on synthetic data.
 
-    python tests/test_bombara.py        (or pytest tests/)
+    python tests/test_stldecisiontree.py        (or pytest tests/)
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from stlrocket import bombara as bb
+from baselines.classification import stldecisiontree as bb
 from stlrocket.features import eval_robustness
 
 

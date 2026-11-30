@@ -67,7 +67,7 @@ def n_templates(C: int) -> int:
 
 class LazyTemplates:
     """roge.genetic.initial_templates(variables) as a sequence that builds each template on
-    access, in the same order (checked by tests/test_roge_baseline.py): with C variables the
+    access, in the same order (checked by tests/test_roge.py): with C variables the
     list has O(C^2) entries, millions on PEMS-SF or DuckDuckGeese, of which ROGE samples ne."""
 
     def __init__(self, variables):

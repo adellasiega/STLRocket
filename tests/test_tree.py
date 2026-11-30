@@ -1,4 +1,4 @@
-"""Checks of stlrocket/tree.py on synthetic data.
+"""Checks of baselines/classification/tree.py on synthetic data.
 
     python tests/test_tree.py        (or pytest tests/)
 """
@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from stlrocket.config import ExperimentConfig
 from stlrocket.features import build_formula_bank, eval_robustness
-from stlrocket.tree import DEPTHS, path_formulas, train_tree
+from baselines.classification.tree import DEPTHS, path_formulas, train_tree
 
 
 def test_path_formulas():

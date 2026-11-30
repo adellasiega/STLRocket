@@ -1,4 +1,4 @@
-"""Checks of the probabilistic inflated AXp of stlrocket/abductive.py on synthetic linear models.
+"""Checks of the probabilistic inflated AXp of baselines/explanation/abductive.py on synthetic linear models.
 
     python tests/test_abductive.py        (or pytest tests/)
 """
@@ -12,7 +12,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from stlrocket.abductive import MarginalSampler, axp, probabilistic_inflated_axp
+from baselines.explanation.abductive import MarginalSampler, axp, probabilistic_inflated_axp
 
 
 def _model(seed=0, K=3, M=12, N=80):

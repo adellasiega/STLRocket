@@ -1,9 +1,9 @@
-"""Checks of stlrocket/tlinet.py on synthetic data.
+"""Checks of baselines/classification/tlinet.py on synthetic data.
 
     python tests/test_tlinet.py        (or pytest tests/)
 
 The reference operators below are plain loops written from the definitions in the TLINet
-papers, against which the vectorized ones of stlrocket.tlinet are compared.
+papers, against which the vectorized ones of baselines.classification.tlinet are compared.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from stlrocket import tlinet as tl
+from baselines.classification import tlinet as tl
 from stlrocket.features import eval_robustness
 
 

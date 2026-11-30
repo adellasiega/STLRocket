@@ -7,8 +7,8 @@ from sklearn.metrics import balanced_accuracy_score, make_scorer
 from sklearn.model_selection import GridSearchCV
 from sklearn.tree import DecisionTreeClassifier
 
-from .classifier import cv_splitter
-from .instance_rules import to_stl
+from stlrocket.classifier import cv_splitter
+from stlrocket.instance_rules import to_stl
 
 DEPTHS = (1, 3, 5, 7, None)   # None: grown until the leaves are pure
 
