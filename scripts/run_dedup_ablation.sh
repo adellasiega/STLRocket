@@ -25,7 +25,7 @@ PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
 OUT_DIR="${PROJECT_DIR}/results/ablation/dedup"
 
-# The 10 fast datasets of the Until, correlation and first-difference ablations.
+# The 10 fast datasets of the Until and correlation ablations.
 DATASETS=(
     ERing RacketSports BasicMotions Libras NATOPS
     FingerMovements DuckDuckGeese Epilepsy PEMS-SF UWaveGestureLibrary

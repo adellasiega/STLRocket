@@ -43,7 +43,7 @@ CONSTRUCTIONS = {
 CONFIDENCES = [0.9, 0.95, 0.99]
 CONF_ALPHA = {0.9: 0.45, 0.95: 0.7, 0.99: 1.0}
 METRICS = [   # column, label, lower is better
-    ("val_pooled_prec_val", "Rule precision", False),
+    ("val_prec_val", "Rule precision", False),
     ("val_coverage_val", "Rule coverage", False),
     ("val_length", "Rule length (literals)", True),
     ("val_attr_share", "Attribution share", False),
@@ -96,12 +96,12 @@ def plot_variants(df: pd.DataFrame):
 
 def plot_paired(df: pd.DataFrame, confidence: float):
     s = df[(df.candidates == "gxi") & (df.confidence == confidence)]
-    panels = [("val_pooled_prec_val", "Rule precision"), ("val_coverage_val", "Rule coverage"),
+    panels = [("val_prec_val", "Rule precision"), ("val_coverage_val", "Rule coverage"),
               ("val_attr_share", "Attribution share"), ("global_f1_val", "Global F1")]
     wide = s.pivot_table(index=["dataset", "run"], columns="construction", values=[c for c, _ in panels])
     stats = {c: (wide[c]["ordered_scan"] - wide[c]["beam"]).dropna().groupby("dataset").agg(["mean", "sem"])
              for c, _ in panels}
-    order = stats["val_pooled_prec_val"]["mean"].sort_values().index
+    order = stats["val_prec_val"]["mean"].sort_values().index
     fig, axes = plt.subplots(1, len(panels), figsize=(9.6, 0.2 * len(order) + 1.3), sharey=True,
                              constrained_layout=True)
     color = CONSTRUCTIONS["ordered_scan"][1]
@@ -123,14 +123,14 @@ def plot_paired(df: pd.DataFrame, confidence: float):
 
 def plot_tradeoff(df: pd.DataFrame, confidence: float):
     s = per_dataset(df[(df.candidates == "gxi") & (df.confidence == confidence)], ["construction"],
-                    ["val_pooled_prec_val", "val_attr_share"])
+                    ["val_prec_val", "val_attr_share"])
     fig, ax = plt.subplots(figsize=(4.8, 3.8), constrained_layout=True)
     for c, (label, color, marker, _) in CONSTRUCTIONS.items():
         g = s[s.construction == c]
-        ax.scatter(g.val_attr_share, g.val_pooled_prec_val, color=color, marker=marker, s=18, alpha=0.45,
+        ax.scatter(g.val_attr_share, g.val_prec_val, color=color, marker=marker, s=18, alpha=0.45,
                    edgecolors="white", linewidths=0.5, zorder=1)
         # mean over datasets, large and outlined
-        ax.scatter(g.val_attr_share.mean(), g.val_pooled_prec_val.mean(), color=color, marker=marker, s=90,
+        ax.scatter(g.val_attr_share.mean(), g.val_prec_val.mean(), color=color, marker=marker, s=90,
                    edgecolors=INK, linewidths=1.0, label=label, zorder=3)
     ax.text(0.02, 0.02, "small: one dataset; large: mean over datasets", transform=ax.transAxes, fontsize=7,
             color=INK_2)

@@ -29,7 +29,7 @@ METRICS = [
     ("bacc_val", "Validation balanced accuracy", False),
     ("n_selected", "Selected formulae", False),
     ("empty", "Empty models", False),
-    ("val_pooled_prec_val", "Instance precision", True),
+    ("val_prec_val", "Instance precision", True),
     ("val_coverage_val", "Instance coverage", True),
     ("val_length", "Instance length", True),
     ("val_attr_share", "Instance share", True),

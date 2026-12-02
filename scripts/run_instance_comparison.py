@@ -20,7 +20,11 @@ Instance explanations (one per explained series):
   lore       LORE (Guidotti et al. 2018; package lore_sa, TabularGeneticGeneratorLore with its
              defaults): the root-to-leaf path of the series in a decision tree fitted to a
              genetic neighbourhood of 1000 synthetic samples
-  anchors    Anchors (Ribeiro et al. 2018; package anchor-exp, AnchorTabularExplainer with its
+  lux        LUX (Bobek and Nalepa 2025; package lux-explainer, LUX with its defaults but at most
+             --n_max levels and axis-parallel splits): the path of the series in an uncertain
+             decision tree fitted to itself and its nearest train series of each class, oversampled
+             with SMOTE (when LUX can) and with SHAP-based samples
+  anchors   Anchors (Ribeiro et al. 2018; package anchor-exp, AnchorTabularExplainer with its
              default quartile discretizer), at most --n_max predicates and threshold
              --anchor_threshold on its estimated precision
 Global explanations, per class predicted on train:
@@ -32,23 +36,26 @@ Global explanations, per class predicted on train:
     python scripts/run_instance_comparison.py --datasets ERing --runs 0 1
 
 Every method explains the same series: all those of each split, or a random --max_explained of
-them, in a random order drawn once per run (LORE and Anchors the first ones). LORE and Anchors run in --n_jobs processes; a series
-one of them has not explained within its timeout (--lore_timeout, --anchor_timeout) is recorded
+them, in a random order drawn once per run (LORE, LUX and Anchors the first ones). LORE, LUX and Anchors run in --n_jobs processes; a series
+one of them has not explained within its timeout (--lore_timeout, --lux_timeout, --anchor_timeout) is recorded
 with status "timeout", and after --max_timeouts consecutive timeouts the method stops for the run
 (status "skipped" for the remaining series). Every rule is evaluated exactly on train and test as
 the mask of the series satisfying it, and scored w.r.t. the classes predicted by the model
 (rule_metrics; the explained series is left out of its own split). Global explanations are
 scored on test per class predicted on train (a class without rules has F1 0); those from
 instance explanations from every explained train series (subset "all") and, for comparison on
-the same series, from those LORE and Anchors attempted (subsets "lore", "anchors"). On the
-largest models LORE and Anchors explain only the first --sampled_max_explained series per split.
+the same series, from those LORE, LUX and Anchors attempted (subsets "lore", "lux", "anchors"). On the
+largest models LORE, LUX and Anchors explain only the first --sampled_max_explained series per split.
 
 Written to OUT_DIR, one set of files per dataset and run (prefix <dataset>_run<r>):
   .instances.csv.gz  one row per (method, split, explained series): status, rule, length,
                      counts, precision and coverage on train and test, time; Anchors also its own
                      precision and coverage estimates, LORE its fidelity on its neighbourhood
                      and the class of its rule (rule_class, that of its surrogate tree: every rule
-                     is scored for the model's class), both the number of classifier calls; AXp its size in features (n_features)
+                     is scored for the model's class), LUX the confidence of its leaf (est_precision)
+                     and the class of its rule and whether its SMOTE step failed (smote_failed), all three the number of classifier calls; AXp its
+                     size in features (n_features); beta, the margin share of the rule's formulae
+                     (rule_analysis.margin_share; nan for an empty rule or a tied top logit)
   .global.csv        one row per (method, subset, class): rules, literals, precision, coverage
                      and F1 on test
   .summary.csv       one row per method: headline means
@@ -90,10 +97,11 @@ from stlrocket.classifier import train_classifier
 from stlrocket import instance_rules as ir
 from baselines.explanation.abductive import MarginalSampler, axp, inflated_axp, probabilistic_inflated_axp
 from baselines.explanation.surrogates import ripper_surrogate, tree_surrogate
+from experiment_lib.rule_analysis import margin_share
 
 SPLITS = ("train", "test")
-METHODS = ("stlrocket", "axp", "iaxp", "piaxp", "lore", "anchors")
-SAMPLED = ("lore", "anchors")          # run in worker processes, with a timeout
+METHODS = ("stlrocket", "axp", "iaxp", "piaxp", "lore", "lux", "anchors")
+SAMPLED = ("lore", "lux", "anchors")   # run in worker processes, with a timeout
 SURROGATES = ("tree", "ripper")
 
 
@@ -107,9 +115,9 @@ def _alarm(signum, frame):
 
 def with_timeout(seconds: float, fn, *args):
     """fn(*args), or None after `seconds`. SIGALRM interrupts it between two Python bytecodes,
-    so at most one numpy call late."""
+    so at most one numpy call late, and again every second, as LUX's bare excepts swallow it."""
     signal.signal(signal.SIGALRM, _alarm)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
+    signal.setitimer(signal.ITIMER_REAL, seconds, 1.0)
     try:
         return fn(*args)
     except Timeout:
@@ -236,6 +244,125 @@ class Lore:
                     + [(j, -1, float(np.nextafter(-t, -np.inf))) for j, t in hi.items()])
         return dict(literals=literals, k=int(str(e["rule"]["consequence"]["val"])[1:]),
                     fidelity=float(e["fidelity"]), n_calls=self.n_calls)
+
+
+class _LinearClassifier:
+    """The classifier W restricted to the selected features, as the sklearn-style object LUX asks
+    for (SHAP-based oversampling and splits). Not callable: shap falls back to predict_proba."""
+
+    def __init__(self, WS: np.ndarray):
+        self.WS, self.n_calls = WS, 0
+
+    def predict_proba(self, X) -> np.ndarray:
+        z = np.asarray(X, dtype=float) @ self.WS.T
+        self.n_calls += len(z)
+        p = np.exp(z - z.max(axis=1, keepdims=True))
+        return p / p.sum(axis=1, keepdims=True)
+
+    def predict(self, X) -> np.ndarray:
+        return np.argmax(self.predict_proba(X), axis=1)
+
+
+def _fix_lux_smote() -> None:
+    """lux-explainer passes n_jobs to imbalanced-learn's BaseSMOTE, which no longer takes it:
+    UncertainSMOTE then cannot be built, and LUX swallows the error."""
+    import inspect
+    import lux.lux as lux_module
+    from lux.samplers import BaseSMOTE, UncertainSMOTE
+    if "n_jobs" in inspect.signature(BaseSMOTE.__init__).parameters:
+        return
+
+    class FixedUncertainSMOTE(UncertainSMOTE):
+        def __init__(self, *, predict_proba, process_input=None, sampling_strategy="all", random_state=None,
+                     k_neighbors=5, n_jobs=None, sigma=1, m_neighbors=10, min_samples=0.1,
+                     instance_to_explain=None, kind="borderline-1"):
+            BaseSMOTE.__init__(self, sampling_strategy=sampling_strategy, random_state=random_state,
+                               k_neighbors=k_neighbors)
+            self.n_jobs, self.sigma, self.m_neighbors, self.kind = n_jobs, sigma, m_neighbors, kind
+            self.min_samples, self.instance_to_explain = min_samples, instance_to_explain
+            self.process_input = process_input if process_input is not None else lambda x: x
+            self.predict_proba = predict_proba
+
+    lux_module.UncertainSMOTE = FixedUncertainSMOTE
+
+
+def _fix_lux_shap() -> None:
+    """LUX explains predict_proba with shap's permutation explainer at its default 500
+    evaluations, an error with 250 or more features: raised to the minimum, 2 n_features + 1."""
+    import types
+    import shap
+    import lux.pyuid3.uid3 as uid3
+    import lux.samplers as samplers
+
+    def make_explainer(model, data, **kwargs):
+        explainer = shap.Explainer(model, data, **kwargs)
+        n = data.shape[1]
+        return lambda X: explainer(X, max_evals=max(500, 2 * n + 1))
+
+    for module in (samplers, uid3):
+        if module.shap is shap:
+            module.shap = types.SimpleNamespace(Explainer=make_explainer)
+
+
+class Lux:
+    """LUX (Bobek and Nalepa 2025; package lux-explainer, lux.lux.LUX with its defaults but
+    max_depth = n_max and axis-parallel splits) on the selected features S of the classifier W.
+    Its neighbourhood is drawn from the train series and the explained one, labelled by the
+    model: the nearest neighbourhood_size share of each class, oversampled with SMOTE near the
+    decision boundary (smote_failed if LUX could not, which it ignores) and with SHAP-based
+    samples. The rule is the path of the series in the uncertain decision tree fitted to it; its
+    conditions (feature < t or feature >= t, reduced by LUX to the tightest bound per feature
+    and side) become literals (j, e, s) of instance_rules: x < t is -x > -t, x >= t is x > t - ulp."""
+
+    def __init__(self, F_tr, W, S, pred_tr, cfg: dict):
+        from lux.lux import LUX
+        _fix_lux_smote()
+        _fix_lux_shap()
+        self.S, self.cfg, self.pred_tr = S, cfg, np.asarray(pred_tr)
+        self.classifier = _LinearClassifier(W[:, S])
+        self.X = F_tr[:, S]
+        self.columns = [f"x{j}" for j in S]
+        self.explainer = LUX(predict_proba=self.classifier.predict_proba, classifier=self.classifier,
+                             neighborhood_size=cfg["neighborhood_size"], max_depth=cfg["max_depth"])
+
+    def explain(self, x: np.ndarray, seed: int) -> dict | None:
+        import warnings
+        random.seed(seed)       # LUX samples with the global numpy stream
+        np.random.seed(seed)
+        self.classifier.n_calls = 0
+        xs = x[self.S][None, :]
+        X, y = self.X, self.pred_tr
+        if not np.any(np.all(X == xs, axis=1)):     # a test series: LUX must see the one it explains
+            X, y = np.vstack([X, xs]), np.append(y, self.classifier.predict(xs))
+        caught = []
+
+        def fit_justify():
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                self.explainer.fit(pd.DataFrame(X, columns=self.columns), y, instance_to_explain=xs,
+                                   class_names=list(np.unique(y)), oblique=False)
+                caught.extend(str(m.message) for m in w)
+                return self.explainer.justify(xs, to_dict=True)[0][0]
+
+        e = with_timeout(self.cfg["timeout"], fit_justify)
+        if e is None:
+            return None
+        lo, hi = {}, {}
+        for name, conds in e["rule"].items():
+            j = int(name[1:])
+            for c in conds:
+                c = c.replace(" ", "")
+                if c.startswith(">="):
+                    lo[j] = max(lo.get(j, -np.inf), float(c[2:]))
+                elif c.startswith("<"):
+                    hi[j] = min(hi.get(j, np.inf), float(c[1:]))
+                else:
+                    raise ValueError(f"unexpected LUX condition {name} {c}")
+        literals = ([(j, 1, float(np.nextafter(t, -np.inf))) for j, t in lo.items()]
+                    + [(j, -1, -t) for j, t in hi.items()])
+        return dict(literals=literals, k=int(e["prediction"]), confidence=float(e["confidence"]),
+                    n_calls=self.classifier.n_calls,
+                    smote_failed=any("borderline points" in m for m in caught))
 
 
 # the explainer of the worker processes, set before they are forked
@@ -365,16 +492,16 @@ def run(args, dataset: str, run_id: int) -> None:
     X_tr, y_tr, X_te, y_te = load_dataset(dataset)
     cfg = ExperimentConfig(
         dataset=dataset, n_formulas=args.n_formulas, depth_max=args.depth, until_weight=0.0,
-        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, n_run=1, base_seed=args.base_seed,
-        output_dir=str(out_dir), device=args.device,
-        explain=False, pool_size=0, precision_threshold=0.0,
+        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
+        device=args.device,
     )
     rcfg = ir.RuleConfig(n_max=args.n_max, confidence=args.confidence, min_new_share=args.min_new_share)
     acfg = {"threshold": args.anchor_threshold, "delta": args.anchor_delta, "tau": args.anchor_tau,
             "batch_size": args.anchor_batch_size, "beam_size": args.anchor_beam_size, "n_max": args.n_max,
             "timeout": args.anchor_timeout}
     lcfg = {"timeout": args.lore_timeout}
-    done.update(rules=dataclasses.asdict(rcfg), anchors=acfg, lore=lcfg)
+    xcfg = {"timeout": args.lux_timeout, "neighborhood_size": args.lux_neighborhood_size, "max_depth": args.n_max}
+    done.update(rules=dataclasses.asdict(rcfg), anchors=acfg, lore=lcfg, lux=xcfg)
 
     formulas, F_tr, F_te, sigma = build_formula_bank(X_tr, X_te, y_tr, cfg, seed)
     model = train_classifier(F_tr, y_tr, cfg, seed=seed)
@@ -405,6 +532,7 @@ def run(args, dataset: str, run_id: int) -> None:
     explained = {s: rng.permutation(len(F[s]))[:args.max_explained] for s in SPLITS}
     anchors = Anchors(F_tr, W, S, classes, acfg) if "anchors" in methods else None
     lore = Lore(F_tr, W, S, pred["train"], lcfg) if "lore" in methods else None
+    lux = Lux(F_tr, W, S, pred["train"], xcfg) if "lux" in methods else None
     D = {s: anchors.bins(F[s]) for s in SPLITS} if anchors else None
     lo, hi = F_tr.min(axis=0), F_tr.max(axis=0)     # AXp domain: the box of the train values
     sampler = MarginalSampler(F_tr, W, args.piaxp_samples) if "piaxp" in methods else None
@@ -439,10 +567,10 @@ def run(args, dataset: str, run_id: int) -> None:
                     t = time.perf_counter()
                     r = fn(F[own][i], W, lo, hi)
                     res[name].append(("ok" if r["sufficient"] else "not_found", r, time.perf_counter() - t))
-        for name, explainer in (("lore", lore), ("anchors", anchors)):
+        for name, explainer in (("lore", lore), ("lux", lux), ("anchors", anchors)):
             if explainer is not None:
                 # Anchors' samples take batch_size * 10^4 * |S| bytes per process
-                n_jobs = args.n_jobs if name == "lore" else max(1, min(args.n_jobs, int(
+                n_jobs = args.n_jobs if name != "anchors" else max(1, min(args.n_jobs, int(
                     args.anchor_mem_gb * 1e9 / (args.anchor_batch_size * 1e4 * len(S)))))
                 t = time.perf_counter()
                 n = len(idx) if args.sampled_max_explained is None else min(len(idx), args.sampled_max_explained)
@@ -471,6 +599,9 @@ def run(args, dataset: str, run_id: int) -> None:
                     elif method == "lore":
                         extra = {"rule": json.dumps(r["literals"]), "fidelity": r["fidelity"], "n_calls": r["n_calls"],
                                  "rule_class": r["k"]}
+                    elif method == "lux":
+                        extra = {"rule": json.dumps(r["literals"]), "est_precision": r["confidence"],
+                                 "n_calls": r["n_calls"], "rule_class": r["k"], "smote_failed": r["smote_failed"]}
                     else:
                         extra = {"rule": r["rule"], "n_features": r["n_features"], "est_precision": r["est_precision"],
                                  "est_coverage": r["est_coverage"], "n_calls": r["n_calls"]}
@@ -479,12 +610,15 @@ def run(args, dataset: str, run_id: int) -> None:
                     masks = None
                 elif bins is not None:
                     masks = {s: anchors.mask(literals, bins[s]) for s in SPLITS}
-                else:   # an empty rule (LORE, Anchors: a pure neighbourhood) covers every series
+                else:   # an empty rule (LORE, LUX, Anchors: a pure neighbourhood) covers every series
                     masks = {s: ir.covered(literals, F[s]) for s in SPLITS}
                 row = {"method": method, "split": own, "i": int(i), "k": int(k), "status": status,
                        "found": masks is not None, "length": len(literals) if literals else 0,
                        "time_s": secs, **extra}
                 if masks is not None:
+                    # formulae of the rule; Anchors' literals hold positions in S
+                    js = {int(S[l[0]]) if method == "anchors" else l[0] for l in literals}
+                    row["beta"] = margin_share(F[own][i], W, sorted(js)) if js else np.nan
                     for s in SPLITS:
                         m = ir.rule_metrics(masks[s], k, pred[s], exclude=int(i) if s == own else None)
                         row.update({f"{c}_{s}": m[c] for c in ("support", "tp", "precision", "coverage")})
@@ -499,7 +633,7 @@ def run(args, dataset: str, run_id: int) -> None:
                         f" ({sum(x[0] == 'ok' for x in res[m])} ok)" for m in methods))
 
     inst = pd.DataFrame(rows)
-    # subset "all": from every train series the method explained; "lore", "anchors": from the
+    # subset "all": from every train series the method explained; "lore", "lux", "anchors": from the
     # train series that method attempted (found or timed out), the same for every method
     sampled_present = set(prev_inst.method) if append else set(methods)
     subsets = ["all"] + [m for m in SAMPLED if m in sampled_present]
@@ -533,12 +667,12 @@ def run(args, dataset: str, run_id: int) -> None:
         summary.append({
             "dataset": dataset, "run": run_id, "method": m, "n_explained": len(d),
             "found": float(d.found.mean()) if len(d) else np.nan,
-            "pooled_precision_test": float(found.tp_test.sum() / found.support_test.sum())
-                                     if len(found) and found.support_test.sum() else np.nan,
             "mean_precision_test": float(found.precision_test.mean()) if len(found) else np.nan,
             "mean_coverage_test": float(found.coverage_test.mean()) if len(found) else np.nan,
             "mean_precision_train": float(found.precision_train.mean()) if len(found) else np.nan,
             "mean_length": float(found.length.mean()) if len(found) else np.nan,
+            "median_beta_test": float(found.beta.median()) if len(found) else np.nan,
+            "share_beta_pos_test": float((found.beta.dropna() > 0).mean()) if len(found) else np.nan,
             "time_s": float(d.time_s.mean()) if len(d) else np.nan,
             "global_precision_test": float(g.precision.mean()), "global_coverage_test": float(g.coverage.mean()),
             "global_f1_test": float(g.f1.mean()), "global_rules": float(g.n_rules.mean()),
@@ -562,7 +696,7 @@ def run(args, dataset: str, run_id: int) -> None:
         done_path.write_text(json.dumps(done, indent=1, default=float))
     summary = summary.to_dict("records")
     for s in summary:
-        log(f"  {s['method']:10s} test precision {s['pooled_precision_test']:.3f}, coverage "
+        log(f"  {s['method']:10s} test precision {s['mean_precision_test']:.3f}, coverage "
             f"{s['mean_coverage_test']:.3f}, length {s['mean_length']:.2f}, global F1 {s['global_f1_test']:.3f} "
             f"({s['global_rules']:.1f} rules), {s['time_s']:.3g} s/series")
 
@@ -589,8 +723,11 @@ def main():
     p.add_argument("--anchor_mem_gb", type=float, default=24.0,
                    help="Anchors: memory for its samples, which bounds its processes")
     p.add_argument("--lore_timeout", type=float, default=900.0, help="LORE: seconds per series")
+    p.add_argument("--lux_timeout", type=float, default=900.0, help="LUX: seconds per series")
+    p.add_argument("--lux_neighborhood_size", type=float, default=0.1,
+                   help="LUX: neighbours per class, as a share of the class (<= 1) or a count")
     p.add_argument("--max_timeouts", type=int, default=8,
-                   help="LORE, Anchors: consecutive timeouts after which the method stops for the run")
+                   help="LORE, LUX, Anchors: consecutive timeouts after which the method stops for the run")
     p.add_argument("--piaxp_delta", type=float, default=0.95,
                    help="probabilistic inflated AXp: probability the literals must keep (as Anchors' threshold)")
     p.add_argument("--piaxp_samples", type=int, default=2000,
@@ -599,13 +736,13 @@ def main():
                    help="extend complete runs with these methods only (see the docstring)")
     p.add_argument("--max_explained", type=int, default=None, help="series explained per split (default: all)")
     p.add_argument("--sampled_max_explained", type=int, default=None,
-                   help="LORE, Anchors: the first series of those explained per split (default: all)")
+                   help="LORE, LUX, Anchors: the first series of those explained per split (default: all)")
     p.add_argument("--skip", nargs="*", default=[], choices=list(METHODS[1:]) + list(SURROGATES),
                    help="methods not to run")
     p.add_argument("--base_seed", type=int, default=0)
     p.add_argument("--device", default="cpu")
     p.add_argument("--n_jobs", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)),
-                   help="processes for ours, LORE, Anchors and the tree's CV")
+                   help="processes for ours, LORE, LUX, Anchors and the tree's CV")
     p.add_argument("--out_dir", default="results/instance_comparison")
     args = p.parse_args()
     for dataset in args.datasets:

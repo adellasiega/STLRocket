@@ -51,7 +51,8 @@ from plot_comparison import INK, INK_2, GRID, style_axis  # also sets the paper'
 from stlrocket.data import load_dataset
 from stlrocket.features import extract_features, eval_robustness
 from stlrocket import instance_rules as ir
-from stlrocket.pretty import DATASET_INFO, atom_spans, atom_threshold, formula_stats, to_text
+from experiment_lib.rule_variants import VariantConfig
+from stlrocket.pretty import DATASET_INFO, atom_spans, atom_threshold, formula_stats
 
 CLASS_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"]
 MAX_ATOMS = 4   # panels per class in the global figure
@@ -91,7 +92,7 @@ def load_run(res_dir: Path, dataset: str, run: int) -> dict:
     rules = {s: pd.read_csv(d / f"rules_{s}.csv") for s in ("train", "test")}
     for s in rules:
         rules[s]["literals"] = rules[s]["literals"].map(lambda x: [tuple(l) for l in json.loads(x)])
-    rcfg = ir.RuleConfig(**cfg["rules"])
+    rcfg = VariantConfig(**cfg["rules"])
     train_rules = [dict(k=int(r.k), literals=r.literals, tp=int(r.tp_train) if r.n_literals else 0)
                    for r in rules["train"].itertuples()]
     G = ir.global_explanations(train_rules, F["train"], X_tr, pred["train"], formulas, sigma, rcfg)
@@ -111,17 +112,13 @@ def or_mask(phis: list, X: np.ndarray) -> np.ndarray:
     return mask
 
 
-def text(r: dict, phi) -> str:
-    return to_text(phi, r["info"], r["mean"], r["std"])
-
-
 # ---------------------------------------------------------------- 1. global table
 def global_table(r: dict, out: Path) -> pd.DataFrame:
     rows = []
     for k, phis in sorted(r["G"].items()):
         m = ir.rule_metrics(or_mask(phis, r["X"]["test"]), k, r["pred"]["test"])
         for n, phi in enumerate(phis):
-            rows.append({"class": r["classes"][k], "disjunct": n, "rule": text(r, phi), "stl": str(phi),
+            rows.append({"class": r["classes"][k], "disjunct": n, "stl": str(phi),
                          "precision_test": m["precision"], "coverage_test": m["coverage"], **formula_stats(phi)})
     df = pd.DataFrame(rows)
     # Must agree with the metrics run_explanations.py wrote for the simplified global explanations
@@ -133,11 +130,11 @@ def global_table(r: dict, out: Path) -> pd.DataFrame:
         f.write(f"# {r['dataset']} run {r['run']}: global explanations\n\n")
         for c, g in df.groupby("class", sort=False):
             f.write(f"## {c}  (test precision {g.precision_test.iloc[0]:.3f}, coverage {g.coverage_test.iloc[0]:.3f})\n\n")
-            f.write("\n".join(f"- {row.rule}   [size {row.size}, {row.variables} variable(s)]" for row in g.itertuples()))
+            f.write("\n".join(f"- {row.stl}   [size {row.size}, {row.variables} variable(s)]" for row in g.itertuples()))
             f.write("\n\n")
     lines = [r"\begin{tabular}{llcc}", r"\toprule", r"Class & Global explanation & Precision & Coverage \\", r"\midrule"]
     for c, g in df.groupby("class", sort=False):
-        body = r" \\ & $\vee$ ".join(row.rule.replace("<=", r"$\le$").replace(">=", r"$\ge$").replace("_", r"\_")
+        body = r" \\ & $\vee$ ".join(row.stl.replace("<=", r"$\le$").replace(">=", r"$\ge$").replace("_", r"\_")
                                     for row in g.itertuples())
         lines.append(f"{c} & {body} & {g.precision_test.iloc[0]:.2f} & {g.coverage_test.iloc[0]:.2f} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}"]
@@ -212,7 +209,7 @@ def instance_figure(r: dict, out: Path):
         lits, k = rt.literals.iloc[i], int(rt.k.iloc[i])
         phi = ir.rule_formula(lits, r["formulas"], r["sigma"], r["X"]["train"])
         tag = "" if r["pred"]["test"][i] == r["true"]["test"][i] else f", true {r['classes'][r['true']['test'][i]]}"
-        lines.append(f"test series {i} (predicted {r['classes'][k]}{tag}): {text(r, phi)}")
+        lines.append(f"test series {i} (predicted {r['classes'][k]}{tag}): {phi}")
         for ax, (j, e, s) in zip(row, lits):
             rho_tr = r["F"]["train"][:, j] * r["sigma"][j]
             for c in np.unique(r["pred"]["train"]):
@@ -339,7 +336,7 @@ def main():
         r = load_run(res_dir, dataset, args.run)
         print(f"\n===== {dataset} run {args.run}: {len(r['S'])} formulae selected")
         gdf = global_table(r, out)
-        print(gdf[["class", "rule", "precision_test", "coverage_test", "size"]].to_string(index=False))
+        print(gdf[["class", "stl", "precision_test", "coverage_test", "size"]].to_string(index=False))
         save(global_figure(r, out), f"{out}_global")
         save(instance_figure(r, out), f"{out}_instances")
         print(Path(f"{out}_instances.txt").read_text())

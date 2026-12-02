@@ -14,7 +14,7 @@ Protocol as in scripts/run_ablation.py: per run, a stratified fit/validation spl
 seeded by base_seed + run, series standardized on the fit part, one formula stream per run.
 The bank is built once per (dataset, run, depth) at max(M); the first M columns are the
 M-formula bank. For each M and each dedup threshold ("none" = all M columns) the columns
-are filtered with features.correlation_filter on the fit features in float64, keeping a
+are filtered with experiment_lib.bank_filters.correlation_filter on the fit features in float64, keeping a
 column iff its |r| with every earlier kept column is < threshold, and the lasso is fitted
 on the kept columns. All arms of an (M, run) are paired on split, formulae and CV folds.
 
@@ -51,8 +51,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from torcheck.stl import Atom, Globally, Eventually
 from stlrocket.data import standardize_series
-from stlrocket.features import build_formula_bank, correlation_filter
-from stlrocket.classifier import train_classifier, evaluate_classifier, selection_diagnostics
+from stlrocket.features import build_formula_bank
+from stlrocket.classifier import train_classifier, evaluate_classifier
+from experiment_lib.bank_filters import correlation_filter
+from experiment_lib.lasso_diagnostics import selection_diagnostics
 from run_ablation import load_train, make_config, n_selected, split_ok, float_or_none, str2bool
 
 

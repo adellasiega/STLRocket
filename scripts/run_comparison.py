@@ -2,8 +2,8 @@
 """
 Test-set comparison of STLRocket's classifier with other classifiers (no explanations). Every
 method is trained on the official train split and evaluated on the official test split of
-each dataset, both preprocessed as in the experiments (stlrocket.data.load_dataset: missing
-values filled, each variable standardized on train). Run r uses seed = base_seed + r for
+each dataset, both preprocessed as in the experiments (stlrocket.data.load_dataset: each
+variable standardized on train). Run r uses seed = base_seed + r for
 every random choice of every method. With --resample, run r is also trained and tested on
 resample r of the dataset (load_dataset(resample=r)): run 0 is the official split, run r > 0
 a stratified resample with the same train size and train class counts.
@@ -422,10 +422,8 @@ def run(args, dataset: str, run_id: int) -> None:
     X_tr, y_tr, X_te, y_te = load_dataset(dataset, resample=resample)
     cfg = ExperimentConfig(
         dataset=dataset, n_formulas=args.n_formulas, depth_max=args.depth, until_weight=0.0,
-        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, n_run=1, base_seed=args.base_seed,
-        output_dir=str(out), device=args.device,
-        # fields of the old explanation pipeline, unused here
-        explain=False, pool_size=0, precision_threshold=0.0,
+        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
+        device=args.device,
     )
     ctx = {"args": args, "out": out, "seed": seed, "cfg": cfg, "n_jobs": args.n_jobs,
            "X_tr": X_tr, "y_tr": y_tr, "X_te": X_te, "y_te": y_te,

@@ -19,14 +19,21 @@ import numpy as np
 import pandas as pd
 
 
-def flatten(s: dict) -> dict:
+def mean_precision(run: Path, own: str, s: str) -> float:
+    """Mean precision on split s of the instance rules of the series of split own (nan-skipping:
+    a rule that no other series satisfies has none)."""
+    rules = pd.read_csv(run / f"rules_{own}.csv", usecols=["n_literals", f"prec_{s}"])
+    return float(rules.loc[rules.n_literals > 0, f"prec_{s}"].mean())
+
+
+def flatten(s: dict, run: Path) -> dict:
     r, g, t = s["rules_test"], s["global"], s["times_s"]
     return {
         "dataset": s["dataset"], "run": s["run"], "n_train": s["n_train"], "n_test": s["n_test"],
         "n_classes": s["n_classes"], "n_selected": s["n_selected"],
         "bacc_test": s["balanced_accuracy"]["test"],
         "found": r["found"] / r["of"],
-        "prec_train": r["pooled_prec_train"], "prec_test": r["pooled_prec_test"],
+        "prec_train": mean_precision(run, "test", "train"), "prec_test": mean_precision(run, "test", "test"),
         "cov_test": r["mean_coverage_test"], "lcb": r["mean_lcb_train"],
         "length": r["mean_length"], "size": r["mean_size"],
         # absent in runs from before share was recorded
@@ -47,7 +54,7 @@ def main():
     for d in sorted(Path(args.res_dir).iterdir(), key=lambda d: d.name.lower()):
         for r in sorted(d.glob("run*")):
             if (r / "summary.json").exists():
-                runs.append(flatten(json.loads((r / "summary.json").read_text())))
+                runs.append(flatten(json.loads((r / "summary.json").read_text()), r))
                 state = "complete"
             elif (r / "model.json").exists() and json.loads((r / "model.json").read_text())["n_selected"] == 0:
                 state = "empty_model"

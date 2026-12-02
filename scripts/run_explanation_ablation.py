@@ -9,10 +9,10 @@ The formula bank and the lasso are built once per run on the fit part, as in the
     python scripts/run_explanation_ablation.py --datasets ERing --runs 0 1
 
 Part A, variants: every combination of
-  construction  how a rule is built (RuleConfig.construction): beam (beam search over
-                formulae and cuts), ordered_prefix, ordered_scan and ordered_nocut (formulae
-                in the order of their attribution, see instance_rules._ordered_rule)
-  candidates    attribution score that selects and ranks the formulae (RuleConfig.candidates)
+  construction  how a rule is built (rule_variants.VariantConfig.construction): beam (beam
+                search over formulae and cuts), ordered_prefix, ordered_scan and ordered_nocut
+                (formulae in the order of their attribution, see experiment_lib/rule_variants.py)
+  candidates    attribution score that selects and ranks the formulae (VariantConfig.candidates)
   confidence    confidence level of the Wilson bound
 Each variant builds the instance rules of the fit series (each left out of its own counts) and
 of the validation series, and the global explanation of each class from the rules of the fit
@@ -63,6 +63,7 @@ from stlrocket.features import build_formula_bank, eval_robustness
 from stlrocket.classifier import train_classifier
 from stlrocket.formula_sampler import F0
 from stlrocket import instance_rules as ir
+from experiment_lib import rule_variants as rv
 
 SPLITS = ("fit", "val")
 REFERENCE = ("ordered_scan", "gxi", 0.95)   # variant whose rules are simplified in part B (else the first one run)
@@ -91,7 +92,7 @@ def faithfulness(x: np.ndarray, W: np.ndarray, literals: list) -> dict:
       flip            whether that changes the prediction"""
     if not literals:
         return dict(attr_share=np.nan, attr_share_top=np.nan, margin_drop=np.nan, flip=np.nan)
-    k, s, _ = ir.candidate_scores(x, W, "gxi")
+    k, s, _ = ir.candidate_scores(x, W)
     R = [j for j, _, _ in literals]
     total = s[s > 0].sum()
 
@@ -158,7 +159,6 @@ def variant_summary(df: pd.DataFrame) -> dict:
                         lambda lits: tuple(sorted(j for j, _, _ in json.loads(lits)))).nunique() / max(len(found), 1),
                     **{f"{own}_{c}": float(found[c].mean()) for c in ("attr_share", "attr_share_top", "margin_drop", "flip")}})
         for s in SPLITS:
-            out[f"{own}_pooled_prec_{s}"] = float(found[f"tp_{s}"].sum() / max(found[f"support_{s}"].sum(), 1))
             out[f"{own}_prec_{s}"] = float(found[f"prec_{s}"].mean())
             out[f"{own}_coverage_{s}"] = float(found[f"coverage_{s}"].mean())
     return out
@@ -219,10 +219,8 @@ def run(args, dataset: str, run_id: int) -> None:
     X = dict(zip(SPLITS, standardize_series(X_all[fit_idx], X_all[val_idx])))
     cfg = ExperimentConfig(
         dataset=dataset, n_formulas=args.n_formulas, depth_max=args.depth, until_weight=0.0,
-        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, n_run=1, base_seed=args.base_seed,
-        output_dir=str(out_dir), device=args.device,
-        # fields of the old explanation pipeline, unused here
-        explain=False, pool_size=0, precision_threshold=0.0,
+        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
+        device=args.device,
     )
     t = time.perf_counter()
     formulas, F_fit, F_val, sigma = build_formula_bank(X["fit"], X["val"], y[fit_idx], cfg, seed)
@@ -248,14 +246,14 @@ def run(args, dataset: str, run_id: int) -> None:
     # Part A
     variant_rows, instance_frames, reference_rules = [], [], []
     for construction, candidates, confidence in itertools.product(args.constructions, args.candidates, args.confidences):
-        rcfg = ir.RuleConfig(n_max=args.n_max, beam_width=args.beam_width, confidence=confidence,
+        rcfg = rv.VariantConfig(n_max=args.n_max, beam_width=args.beam_width, confidence=confidence,
                              min_new_share=args.min_new_share, candidates=candidates, construction=construction)
         variant = {"construction": construction, "candidates": candidates, "confidence": confidence}
         rows, times, rules = [], {}, {}
         for own in SPLITS:
             t = time.perf_counter()
             # each fit series is left out of its own counts
-            rules[own] = ir.explain_instances(F[own][explained[own]], W, F_fit, pred["fit"], rcfg, n_jobs=args.n_jobs,
+            rules[own] = rv.explain_instances(F[own][explained[own]], W, F_fit, pred["fit"], rcfg, n_jobs=args.n_jobs,
                                               exclude=explained[own].tolist() if own == "fit" else None)
             times[f"time_{own}_s"] = time.perf_counter() - t
             rows += instance_rows(rules[own], explained[own], own, F, pred, W)
@@ -268,7 +266,7 @@ def run(args, dataset: str, run_id: int) -> None:
         if tuple(variant.values()) == REFERENCE or not reference_rules:
             reference_rules = rules["fit"] + rules["val"]
         v = variant_rows[-1]
-        log(f"  {construction:14s} {candidates:5s} {confidence:.2f}: val rules precision {v['val_pooled_prec_val']:.3f}, "
+        log(f"  {construction:14s} {candidates:5s} {confidence:.2f}: val rules precision {v['val_prec_val']:.3f}, "
             f"coverage {v['val_coverage_val']:.3f}, length {v['val_length']:.2f}, attribution share "
             f"{v['val_attr_share']:.2f}, global F1 val {v['global_f1_val']:.3f} "
             f"({times['time_fit_s'] + times['time_val_s']:.0f} s)")
@@ -304,11 +302,11 @@ def main():
     p.add_argument("--n_formulas", type=int, default=10000)
     p.add_argument("--cv", type=int, default=3)
     p.add_argument("--cut_point", type=float, default=1.0)
-    p.add_argument("--constructions", nargs="+", default=list(ir.CONSTRUCTIONS), choices=ir.CONSTRUCTIONS)
-    p.add_argument("--candidates", nargs="+", default=["gxi", "ig"], choices=ir.CANDIDATE_METHODS)
+    p.add_argument("--constructions", nargs="+", default=list(rv.CONSTRUCTIONS), choices=list(rv.CONSTRUCTIONS))
+    p.add_argument("--candidates", nargs="+", default=["gxi", "ig"], choices=list(rv.CANDIDATE_METHODS))
     p.add_argument("--confidences", type=float, nargs="+", default=[0.9, 0.95, 0.99],
                    help="confidence levels of the Wilson bound")
-    defaults = ir.RuleConfig()
+    defaults = rv.VariantConfig()
     p.add_argument("--n_max", type=int, default=defaults.n_max, help="max literals per rule")
     p.add_argument("--beam_width", type=int, default=defaults.beam_width)
     p.add_argument("--min_new_share", type=float, default=defaults.min_new_share,

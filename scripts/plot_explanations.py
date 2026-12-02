@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from analyze_explanations import flatten
+from analyze_explanations import flatten, mean_precision
 
 MODEL, RULES, GLOBAL = "#2a78d6", "#eb6834", "#1baf7a"
 INK, INK_2, GRID = "#0b0b0b", "#52514e", "#e4e3df"
@@ -61,18 +61,15 @@ def load(res_dir: str) -> pd.DataFrame:
     runs = []
     for p in Path(res_dir).glob("*/run*/summary.json"):
         s = json.loads(p.read_text())
-        r = flatten(s)
+        r = flatten(s, p.parent)
         gm = pd.read_csv(p.parent / "global_metrics.csv")
         r["g_size"] = gm[(gm.version == "simplified") & (gm.evaluated_on == "train")]["size"].mean()
         tr = s["rules_train"]
-        r.update(bacc_train=s["balanced_accuracy"]["train"], prec_train=tr["pooled_prec_train"],
+        r.update(bacc_train=s["balanced_accuracy"]["train"], prec_train=mean_precision(p.parent, "train", "train"),
                  cov_train=tr["mean_coverage_train"], size_train=tr["mean_size"],
                  g_prec_train=s["global"]["train"]["macro_precision"],
                  g_cov_train=s["global"]["train"]["macro_coverage"], size_test=r["size"])
         for sp in ("train", "test"):
-            # mean (not pooled) precision of the instance rules of the series of sp, on sp
-            rules = pd.read_csv(p.parent / f"rules_{sp}.csv")
-            r[f"lprec_{sp}"] = rules[rules.n_literals > 0][f"prec_{sp}"].mean()
             # F1 of each class's global explanation on sp (0 when nothing satisfies it), mean over classes
             g = gm[(gm.version == "simplified") & (gm.evaluated_on == sp)]
             P, R = g.precision.fillna(0), g.coverage
@@ -117,7 +114,7 @@ def per_dataset(t: pd.DataFrame, split: str, out: Path) -> None:
               f"Average precision on {split}")
     dot_panel(b, t, [(f"cov_{split}", RULES, R), (f"g_cov_{split}", GLOBAL, G)],
               f"Average recall on {split}")
-    dot_panel(d, t, [(f"lprec_{split}", RULES, R), (f"g_f1_{split}", GLOBAL, G)],
+    dot_panel(d, t, [(f"prec_{split}", RULES, R), (f"g_f1_{split}", GLOBAL, G)],
               f"Local precision vs global F1 on {split}")
     dot_panel(c, t, [(f"size_{split}", RULES, R), ("g_size", GLOBAL, G)],
               "Average formula size (nodes)", xmax=1.2 * t[["size_train", "size_test", "g_size"]].max().max())

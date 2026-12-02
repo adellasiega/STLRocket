@@ -1,15 +1,14 @@
 #!/usr/bin/env python
 """
 Validation-only ablation over depth_max, number of formulas M, until_weight,
-correlation-filter threshold, first-difference channels and
-fit_intercept. The TEST split is never loaded.
+correlation-filter threshold and fit_intercept. The TEST split is never loaded.
 
 For each dataset and run, the TRAIN split is divided into fit/validation with a
 stratified split seeded by base_seed + run. All configurations in a run share that
 split and the formula seed, so results are paired across configurations.
 
-Features are built once per (dataset, run, depth_max, until_weight, corr_threshold,
-diff_channels) at max(M): the sampler draws formulas i.i.d. from one seeded stream, the
+Features are built once per (dataset, run, depth_max, until_weight,
+corr_threshold) at max(M): the sampler draws formulas i.i.d. from one seeded stream, the
 correlation filter is greedy in stream order and features are standardized per column, so the first M columns are exactly the
 M-formula bank. The series are standardized per variable on the fit part, which is also
 all the filter looks at. fit_intercept does
@@ -43,15 +42,16 @@ from sklearn.model_selection import StratifiedShuffleSplit
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from stlrocket.config import ExperimentConfig
-from stlrocket.data import _fill_missing, standardize_series
-from stlrocket.features import build_formula_bank, build_decorrelated_formula_bank
-from stlrocket.classifier import (train_classifier, evaluate_classifier, selection_diagnostics,
-                                  path_balanced_accuracy)
+from stlrocket.data import standardize_series
+from stlrocket.features import build_formula_bank
+from stlrocket.classifier import train_classifier, evaluate_classifier
+from experiment_lib.bank_filters import build_decorrelated_formula_bank
+from experiment_lib.lasso_diagnostics import path_balanced_accuracy, selection_diagnostics
 
 
 ROW_FIELDS = [
     "dataset", "run", "seed", "val_ratio", "depth_max", "n_formulas", "until_weight",
-    "corr_threshold", "n_sampled", "n_bank", "diff_channels",
+    "corr_threshold", "n_sampled", "n_bank",
     "fit_intercept", "val_balanced_accuracy", "fit_balanced_accuracy", "n_selected",
     # Lambda selection: the selected (1-SE) lambda vs the one with the best CV score.
     "val_balanced_accuracy_cvmax", "n_selected_cvmax", "lambda_index", "lambda_index_cvmax",
@@ -61,7 +61,7 @@ ROW_FIELDS = [
 
 # Columns identifying a fitted model, repeated in every line of OUTPUT.paths.jsonl.
 PATH_KEYS = ["dataset", "run", "seed", "val_ratio", "depth_max", "n_formulas", "until_weight",
-             "corr_threshold", "diff_channels", "fit_intercept"]
+             "corr_threshold", "fit_intercept"]
 
 # train_classifier never uses fewer than 3 CV folds, so each class needs at least
 # 3 samples in the fit part.
@@ -69,25 +69,13 @@ MIN_FIT_PER_CLASS = 3
 
 
 def load_train(name: str) -> tuple[np.ndarray, np.ndarray]:
-    """TRAIN split only, missing values filled as in stlrocket.data.load_dataset."""
+    """TRAIN split only, in float32 as in stlrocket.data.load_dataset."""
     from aeon.datasets import load_classification
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FutureWarning)
         X, y = load_classification(name, split="TRAIN")
-    return _fill_missing(X.astype(np.float32)), y
-
-
-def add_first_difference(X: np.ndarray) -> np.ndarray:
-    """Append the first difference of every channel: (N, V, T) -> (N, 2V, T).
-
-    d[t] = x[t] - x[t-1] for t >= 1 and d[0] = d[1], so the channel keeps length T without
-    a made-up zero at t=0, where robustness is evaluated. Per series, so it can be applied
-    before the fit/val split without leakage; standardize_series then scales it on the fit
-    part like any other channel.
-    """
-    dX = np.diff(X, axis=-1)
-    return np.concatenate([X, np.concatenate([dX[..., :1], dX], axis=-1)], axis=1)
+    return X.astype(np.float32), y
 
 
 def make_config(args, dataset: str, n_formulas: int, depth_max: int,
@@ -100,12 +88,7 @@ def make_config(args, dataset: str, n_formulas: int, depth_max: int,
         cv=args.cv,
         cut_point=args.cut_point,
         fit_intercept=fit_intercept,
-        explain=False,
-        pool_size=0,
-        precision_threshold=0.0,
-        n_run=args.n_runs,
         base_seed=args.base_seed,
-        output_dir=str(Path(args.output).parent),
         device=args.device,
     )
 
@@ -124,7 +107,6 @@ def split_ok(y_fit: np.ndarray, y_val: np.ndarray, classes: np.ndarray) -> bool:
 
 def run_dataset(args, dataset: str, writer, f, f_paths) -> None:
     X, y = load_train(dataset)
-    X_by_diff = {d: add_first_difference(X) if d else X for d in args.diff_channels}
     classes = np.unique(y)
     M_max = max(args.n_formulas)
 
@@ -148,9 +130,8 @@ def run_dataset(args, dataset: str, writer, f, f_paths) -> None:
             continue
 
         for depth_max in args.depths:
-            for until_weight, corr_threshold, diff in itertools.product(
-                    args.until_weights, args.corr_thresholds, args.diff_channels):
-                X_fit, X_val = standardize_series(X_by_diff[diff][fit_idx], X_by_diff[diff][val_idx])
+            for until_weight, corr_threshold in itertools.product(args.until_weights, args.corr_thresholds):
+                X_fit, X_val = standardize_series(X[fit_idx], X[val_idx])
                 cfg = make_config(args, dataset, M_max, depth_max, until_weight, True)
                 t0 = time.perf_counter()
                 if corr_threshold is None:
@@ -175,7 +156,6 @@ def run_dataset(args, dataset: str, writer, f, f_paths) -> None:
                             "n_sampled": n_sampled,
                             # Formulas actually in the bank: below M if the filter ran out of rounds.
                             "n_bank": min(M, F_fit.shape[1]),
-                            "diff_channels": diff,
                             "fit_intercept": fit_intercept,
                             # Bank built once at M_max; cost is linear in M.
                             "time_feats_s": round(t_feats * M / M_max, 4),
@@ -208,7 +188,7 @@ def run_dataset(args, dataset: str, writer, f, f_paths) -> None:
                         except Exception as e:
                             row["status"] = f"error: {type(e).__name__}: {e}"
                         write(row)
-                        print(f"{dataset} run={run} depth={depth_max} until={until_weight} corr={corr_threshold} diff={diff} "
+                        print(f"{dataset} run={run} depth={depth_max} until={until_weight} corr={corr_threshold} "
                               f"M={M} intercept={fit_intercept} -> "
                               f"val={row.get('val_balanced_accuracy')} [{row['status']}]", flush=True)
 
@@ -241,8 +221,6 @@ def parse_args() -> argparse.Namespace:
     # Resampling rounds of the filter (max(M) formulas each at most): it stops short of M
     # kept formulas once they are spent, see n_bank.
     p.add_argument("--corr_max_rounds", type=int, default=20)
-    # Append the first difference of every channel (add_first_difference).
-    p.add_argument("--diff_channels", type=str2bool, nargs="+", default=[False])
     p.add_argument("--fit_intercept", type=str2bool, nargs="+", default=[True, False])
     p.add_argument("--cv", type=int, default=5)
     p.add_argument("--cut_point", type=float, default=1.0)

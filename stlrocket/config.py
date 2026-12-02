@@ -16,19 +16,8 @@ class ExperimentConfig:
     cut_point: float      # glmnet: pick the sparsest lambda within cut_point SEs of the best CV score
     fit_intercept: bool
 
-    # Explanations
-    explain: bool
-
-    # Explanation
-    pool_size: int 
-    precision_threshold: float 
-
-    # Experiment loop
-    n_run: int 
+    # Seeding
     base_seed: int  # run i uses seed=base_seed+i
-
-    # Output
-    output_dir: str 
 
     # Hardware
     device: str

@@ -15,8 +15,8 @@ feature-space rules are exactly STL rules on shifted formulae for every variant.
 the experiments: lasso without intercept (1-SE lambda), instance rules of every train and test
 series (feature space, model-faithful), global explanation by greedy cover. Reported per
 (setting, variant, run): test balanced accuracy, recall of the majority and minority classes,
-share of test series predicted as the majority class, selected formulae, test pooled precision,
-mean coverage and length of the instance rules of the test series, global macro F1 on test.
+share of test series predicted as the majority class, selected formulae, mean precision,
+coverage and length of the instance rules of the test series, global macro F1 on test.
 
     python scripts/run_centering_ablation.py --runs 0 1 2 3 4 5 6 7 8 9
     python scripts/run_centering_ablation.py --summary_only
@@ -91,18 +91,17 @@ def evaluate(X_tr, X_te, y_tr, y_te, cfg, seed, rcfg, major, minor):
     tr_rules = ir.explain_instances(X_tr, W, X_tr, pred["train"], rcfg, train=True)
     te_rules = ir.explain_instances(X_te, W, X_tr, pred["train"], rcfg)
     found = [r for r in te_rules if r["literals"]]
-    tp = sup = 0
-    cov = []
+    prec, cov = [], []
     for i, r in enumerate(te_rules):
         if r["literals"]:
             m = ir.rule_metrics(ir.covered(r["literals"], X_te), r["k"], pred["test"], exclude=i)
-            tp, sup = tp + m["tp"], sup + m["support"]
+            prec.append(m["precision"])
             cov.append(m["coverage"])
     rules = [{"k": r["k"], "length": len(r["literals"]), "tp_train": r["tp"],
               "mask_train": ir.covered(r["literals"], X_tr) if r["literals"] else None,
               "mask_test": ir.covered(r["literals"], X_te) if r["literals"] else None} for r in tr_rules]
     g = global_scores(rules, pred["train"], pred["test"], rcfg.min_new_share)
-    return row | {"prec_test": tp / sup if sup else np.nan, "coverage_test": np.nanmean(cov) if cov else np.nan,
+    return row | {"prec_test": np.nanmean(prec) if not np.all(np.isnan(prec)) else np.nan, "coverage_test": np.nanmean(cov) if cov else np.nan,
                   "length": np.mean([len(r["literals"]) for r in found]) if found else np.nan,
                   "global_f1_test": float(np.mean([x["f1"] for x in g])) if g else np.nan}
 
@@ -112,8 +111,8 @@ def run(args, run_id, rows):
     X_tr0, y_tr0, X_te0, y_te0 = load_dataset(args.dataset)
     cfg = ExperimentConfig(
         dataset=args.dataset, n_formulas=args.n_formulas, depth_max=args.depth, until_weight=0.0,
-        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, n_run=1, base_seed=args.base_seed,
-        output_dir="", device="cpu", explain=False, pool_size=0, precision_threshold=0.0)
+        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
+        device="cpu")
     rcfg = ir.RuleConfig()
     classes = np.unique(y_tr0)
     major, minor = classes[0], classes[1:]

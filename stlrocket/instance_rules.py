@@ -42,12 +42,9 @@ from .simplification import simplify_data_aware
 class RuleConfig:
     """Hyperparameters of instance rules and global explanations."""
     n_max: int = 3                       # max literals per rule
-    beam_width: int = 5                  # rules kept per beam search step
     confidence: float = 0.95             # confidence level of the Wilson lower bound
     min_new_share: float | None = 0.05   # global: a rule enters the OR only if it covers this share
                                          # of its class in new train series (None: every distinct rule)
-    candidates: str = "gxi"              # candidate formulae: one of CANDIDATE_METHODS (candidate_scores)
-    construction: str = "ordered_scan"   # how a rule is built: one of CONSTRUCTIONS (explain_instance)
 
 
 def model_logits_matrix(model) -> np.ndarray:
@@ -63,67 +60,22 @@ def predict_indices(X_feats: np.ndarray, W_full: np.ndarray) -> np.ndarray:
     return np.argmax(X_feats @ W_full.T, axis=1)
 
 
-def tied_predictions(X_feats: np.ndarray, W_full: np.ndarray) -> np.ndarray:
-    """Mask of the rows whose top logit is not unique, so that the predicted class is an
-    index tie-break (e.g. two classes with all-zero weights, both at logit 0)."""
-    Z = X_feats @ W_full.T
-    return (Z == Z.max(axis=1, keepdims=True)).sum(axis=1) > 1
-
-
-def margin_share(x: np.ndarray, W_full: np.ndarray, formulae) -> float:
-    """Share beta of a rule's formulae (paper, "Instance Explanations"): with k the predicted
-    class, A_lj = (w_kj - w_lj) x_j and m_l = sum_j A_lj = z_k - z_l,
-    beta = min over l != k of sum_{j in formulae} A_lj / m_l. Features are centred, so the
-    numerator is the margin over l with every other formula at its mean: beta > 0 iff the
-    formulae alone give the prediction k. nan if the top logit is tied (some m_l = 0)."""
-    z = W_full @ x
-    k = int(np.argmax(z))
-    others = np.arange(len(z)) != k
-    A = (W_full[k] - W_full[others]) * x       # (K-1, M) margin attributions
-    m = A.sum(axis=1)
-    if np.any(m <= 0):
-        return np.nan
-    return float((A[:, list(formulae)].sum(axis=1) / m).min())
-
-
-CANDIDATE_METHODS = ("gxi", "ig", "union", "all")
-IG_STEPS = 64   # midpoint quadrature of the Integrated Gradients path integral
-
-
-def candidate_scores(x: np.ndarray, W_full: np.ndarray, method: str = "gxi") -> tuple[int, np.ndarray, np.ndarray]:
+def candidate_scores(x: np.ndarray, W_full: np.ndarray) -> tuple[int, np.ndarray, np.ndarray]:
     """Predicted class k, scores s_j and candidates J ranked by decreasing s_j, from the
-    margin attributions A_lj = (w_kj - w_lj) x_j (paper, "Selecting Candidates"). Unselected formulae (w_.j = 0)
-    and columns constant on train (x_j = 0) have A_.j = 0 and are never candidates.
-
-    gxi    s_j = sum_l pi_l A_lj with Gradient x Input weights pi_l = P(l|x) / (1 - P(k|x)),
-           J = {s_j > 0}
-    ig     the same with Integrated Gradients weights: P(l | beta x) averaged over
-           beta in [0, 1] (reference 0, where every class has probability 1/K), J = {s_j > 0}
-    union  per-competitor candidates J = {j : A_lj > 0 for some l}, s_j = max_l A_lj
-    all    every formula with some A_lj != 0, s_j = max_l |A_lj|: no attribution"""
+    margin attributions A_lj = (w_kj - w_lj) x_j (paper, "Selecting Candidates"): Gradient x
+    Input, s_j = sum_l pi_l A_lj with weights pi_l = P(l|x) / (1 - P(k|x)), and J = {s_j > 0}.
+    Unselected formulae (w_.j = 0) and columns constant on train (x_j = 0) have A_.j = 0 and
+    are never candidates."""
     z = W_full @ x
     k = int(np.argmax(z))
     others = np.arange(len(z)) != k
     A = (W_full[k] - W_full[others]) * x       # (K-1, M) margin attributions
-    if method == "gxi":
-        P = np.exp(z - z.max())
-        P /= P.sum()
-        pi = P[others] / max(1.0 - P[k], 1e-300)
-        if pi.sum() == 0:   # P(k|x) == 1 in floating point: fall back to uniform weights
-            pi = np.full(others.sum(), 1.0 / others.sum())
-        s = pi @ A
-    elif method == "ig":
-        beta = (np.arange(IG_STEPS) + 0.5) / IG_STEPS
-        Z = np.outer(beta, z)                  # logits along the path from 0 to x
-        P = np.exp(Z - Z.max(axis=1, keepdims=True))
-        P /= P.sum(axis=1, keepdims=True)
-        s = P.mean(axis=0)[others] @ A
-    elif method == "union":
-        s = A.max(axis=0)
-    elif method == "all":
-        s = np.abs(A).max(axis=0)
-    else:
-        raise ValueError(f"unknown candidate method {method!r}: expected one of {CANDIDATE_METHODS}")
+    P = np.exp(z - z.max())
+    P /= P.sum()
+    pi = P[others] / max(1.0 - P[k], 1e-300)
+    if pi.sum() == 0:   # P(k|x) == 1 in floating point: fall back to uniform weights
+        pi = np.full(others.sum(), 1.0 / others.sum())
+    s = pi @ A
     J = np.flatnonzero(s > 0)
     return k, s, J[np.argsort(-s[J], kind="stable")]
 
@@ -182,22 +134,24 @@ def explain_instance(
     ref_labels: np.ndarray,
     cfg: RuleConfig,
     exclude: int | None = None,
+    candidates=None,
+    construct=None,
 ) -> dict:
     """Instance rule for the prediction on features x (paper, "Building Instance
-    Explanations"), built as cfg.construction says: by beam search over formulae and cuts
-    (_beam_rule), or from the formulae in the order of their attribution (_ordered_rule).
+    Explanations"): the candidate formulae (candidate_scores) are visited in the order of
+    their attribution and become literals as ordered_scan says.
 
     ref_labels: train class indices counts are taken against, the model's predictions
     f(tau^(i)). exclude: train index of tau when tau is a train series (left out of every
-    count).
+    count). candidates, construct: replacements for candidate_scores and ordered_scan, with
+    the same signatures (None: those two).
 
     Returns dict(k, literals [(j, e, s)], tp, support, precision, lcb, n_candidates), lcb
     the Wilson bound of the rule's train precision. If no rule is satisfied by a train series,
     the rule is the first candidate at cut 0, satisfied by tau alone (support 0, lcb 0), so
-    literals is empty only without candidates. Candidates come from
-    candidate_scores(method=cfg.candidates).
+    literals is empty only without candidates.
     """
-    k, score, J = candidate_scores(x, W_full, cfg.candidates)
+    k, score, J = (candidates or candidate_scores)(x, W_full)
     keep = np.ones(len(X_tr_feats), dtype=bool)
     if exclude is not None:
         keep[exclude] = False
@@ -211,12 +165,7 @@ def explain_instance(
     u_tau = x[J] * eps
     grids = [cuts(U[keep, p], u_tau[p]) for p in range(len(J))]
 
-    if cfg.construction == "beam":
-        lits = _beam_rule(U, grids, keep, pos, score[J], cfg)
-    elif cfg.construction in CONSTRUCTIONS:
-        lits = _ordered_rule(U, grids, keep, pos, cfg)
-    else:
-        raise ValueError(f"unknown construction {cfg.construction!r}: expected one of {CONSTRUCTIONS}")
+    lits = (construct or ordered_scan)(U, grids, keep, pos, score[J], cfg)
     if not lits:   # no cut of any candidate is satisfied by a train series: the top one at cut 0
         lits = ((0, 0.0),)
     mask = covered([(p, 1.0, s) for p, s in lits], U) & keep
@@ -226,71 +175,7 @@ def explain_instance(
                 lcb=float(wilson_lower(tp, n, cfg.confidence)), n_candidates=len(J))
 
 
-CONSTRUCTIONS = ("beam", "ordered_prefix", "ordered_scan", "ordered_nocut")
-
-
-def _beam_rule(U, grids, keep, pos, score, cfg: RuleConfig):
-    """Beam search over conjunctions of at most cfg.n_max literals (p, s), p a column of U:
-    the rule with the largest Wilson bound met at any step (on equal bound the shorter one,
-    then the one with more TP), or None. score: attribution score of each column, the last
-    tie-break between extensions."""
-    def summary(lits, mask):
-        return dict(literals=lits, mask=mask)
-
-    def rank(c):    # larger bound, then shorter, then more TP
-        return (c["lcb"], -len(c["literals"]), c["tp"])
-
-    beam = [summary((), keep.copy())]              # B_0 = {T}
-    best = None
-    for _ in range(cfg.n_max):
-        ext = {}                                   # literal set -> (sort key, literals, support, tp)
-        for state in beam:
-            used = {p for p, _ in state["literals"]}
-            mask = state["mask"]
-            pos_mask = pos[mask]
-            U_mask = np.ascontiguousarray(U[mask].T)  # (|J|, n covered): one row per formula
-            for p in range(U.shape[1]):
-                if p in used:
-                    continue
-                grid = grids[p]
-                n_cov, n_tp = _cut_counts(U_mask[p], pos_mask, grid)
-                # Cuts giving the same covered set (same count, since sets are nested):
-                # keep the middle one, i.e. the widest margin among the covered values.
-                _, first, size = np.unique(-n_cov, return_index=True, return_counts=True)
-                idx = first + size // 2
-                idx = idx[n_cov[idx] > 0]
-                if len(idx) == 0:
-                    continue
-                n, tp = n_cov[idx], n_tp[idx]
-                lcb = wilson_lower(tp, n, cfg.confidence)
-                # These extensions share the formula, hence the score: only the beam_width
-                # best by (bound, TP), earlier on ties, can enter the beam or be the best rule.
-                # (Any other one is beaten by beam_width distinct rules of this same set.)
-                if len(idx) > cfg.beam_width:
-                    top = np.sort(np.lexsort((np.arange(len(idx)), -tp, -lcb))[:cfg.beam_width])
-                    idx, n, tp, lcb = idx[top], n[top], tp[top], lcb[top]
-                for i, n_i, tp_i, lcb_i in zip(idx.tolist(), n.tolist(), tp.tolist(), lcb.tolist()):
-                    lits = state["literals"] + ((p, float(grid[i])),)
-                    key = frozenset(lits)
-                    # By the bound, then TP, then the attribution score of the new formula.
-                    sort_key = (lcb_i, tp_i, score[p])
-                    if key not in ext or sort_key > ext[key][0]:
-                        ext[key] = (sort_key, lits, n_i, tp_i)
-        if not ext:
-            break
-        ranked = sorted(ext.values(), key=lambda e: e[0], reverse=True)
-        beam = [summary(lits, covered([(p, 1.0, s) for p, s in lits], U) & keep)
-                for _, lits, _, _ in ranked[:cfg.beam_width]]
-        # Track the best rule over all extensions of all steps
-        for sort_key, lits, n, tp in ranked:
-            cand = dict(literals=lits, tp=tp, lcb=sort_key[0])
-            if best is None or rank(cand) > rank(best):
-                best = cand
-
-    return best["literals"] if best is not None else None
-
-
-def _literal_options(values: np.ndarray, is_pos: np.ndarray, grid: np.ndarray, cfg: RuleConfig):
+def literal_options(values: np.ndarray, is_pos: np.ndarray, grid: np.ndarray, cfg: RuleConfig):
     """Cuts of one literal on the series still covered (values, is_pos): of the cuts giving
     the same covered set the middle one, satisfied by at least one series. Returns
     (cut, support, tp, bound) arrays."""
@@ -301,25 +186,19 @@ def _literal_options(values: np.ndarray, is_pos: np.ndarray, grid: np.ndarray, c
     return grid[idx], n_cov[idx], n_tp[idx], wilson_lower(n_tp[idx], n_cov[idx], cfg.confidence)
 
 
-def _ordered_rule(U, grids, keep, pos, cfg: RuleConfig):
+def ordered_scan(U, grids, keep, pos, score, cfg: RuleConfig):
     """Attribution-ordered construction: the columns of U are visited by decreasing
     attribution score (the order of candidate_scores) and a formula becomes a literal, at its
     cut with the largest Wilson bound given the literals already chosen (then more TP, then
-    the looser cut), only if that raises the bound of the rule. The search is over cuts only.
-
-    ordered_prefix  stop at the first formula that does not raise the bound: the rule uses
-                    the top formulae of the ranking
-    ordered_scan    skip such a formula and go on down the ranking
-    ordered_nocut   as ordered_scan with every cut fixed at 0: a literal only asks for the
-                    sign the formula has on tau
-    A formula with no cut satisfied by a train series cannot form a literal and is skipped in
-    every mode. Returns the literals (p, s) or None."""
+    the looser cut), only if that raises the bound of the rule; otherwise it is skipped and the
+    scan goes on down the ranking, until cfg.n_max literals. The search is over cuts only, so
+    score (the attribution of each column) is not used. A formula with no cut satisfied by a
+    train series cannot form a literal and is skipped. Returns the literals (p, s) or None."""
     lits, mask, cur = [], keep.copy(), -np.inf
     for p in range(U.shape[1]):
         if len(lits) == cfg.n_max:
             break
-        grid = grids[p][:1] if cfg.construction == "ordered_nocut" else grids[p]
-        cut, n, tp, lcb = _literal_options(U[mask, p], pos[mask], grid, cfg)
+        cut, n, tp, lcb = literal_options(U[mask, p], pos[mask], grids[p], cfg)
         if len(cut) == 0:
             continue
         c = np.lexsort((cut, -tp, -lcb))[0]
@@ -327,28 +206,28 @@ def _ordered_rule(U, grids, keep, pos, cfg: RuleConfig):
             lits.append((p, float(cut[c])))
             mask &= U[:, p] > cut[c]
             cur = float(lcb[c])
-        elif cfg.construction == "ordered_prefix":
-            break
     return tuple(lits) or None
 
 
 def explain_instances(X_feats: np.ndarray, W_full: np.ndarray, X_tr_feats: np.ndarray,
                       ref_labels: np.ndarray, cfg: RuleConfig, train: bool = False,
-                      n_jobs: int = 1, exclude: list | None = None) -> list[dict]:
+                      n_jobs: int = 1, exclude: list | None = None,
+                      candidates=None, construct=None) -> list[dict]:
     """Instance rules for every row of X_feats. train=True: the rows are the train
     series themselves, each left out of its own counts. exclude: for rows that are a
     subset of the train series, the train index of each row, left out likewise. n_jobs > 1: rows split over that
-    many worker processes (same rules; workers run the functions as defined in this
-    module, so a candidate_scores patched at runtime is not seen by them). Starting the
+    many worker processes (same rules). candidates, construct: as in explain_instance; with
+    n_jobs > 1 they must be module-level functions, which the workers import. Starting the
     workers takes ~15 s (each imports torch), so small problems stay in this process."""
     excl = exclude if exclude is not None else list(range(len(X_feats))) if train else [None] * len(X_feats)
     if n_jobs <= 1 or len(X_feats) * len(X_tr_feats) < MIN_PARALLEL_WORK:
-        return [explain_instance(x, W_full, X_tr_feats, ref_labels, cfg, exclude=e)
+        return [explain_instance(x, W_full, X_tr_feats, ref_labels, cfg, exclude=e,
+                                 candidates=candidates, construct=construct)
                 for x, e in zip(X_feats, excl)]
     chunks = [c for c in np.array_split(np.arange(len(X_feats)), 4 * n_jobs) if len(c)]
     ctx = multiprocessing.get_context("spawn")   # no fork of a process holding torch threads
     with ProcessPoolExecutor(n_jobs, mp_context=ctx, initializer=_init_worker,
-                             initargs=(W_full, X_tr_feats, ref_labels, cfg)) as ex:
+                             initargs=(W_full, X_tr_feats, ref_labels, cfg, candidates, construct)) as ex:
         parts = ex.map(_explain_chunk, [(X_feats[c], [excl[i] for i in c]) for c in chunks])
         return [r for part in parts for r in part]
 
@@ -358,14 +237,16 @@ MIN_PARALLEL_WORK = 200_000
 _WORKER: dict = {}
 
 
-def _init_worker(W_full, X_tr_feats, ref_labels, cfg) -> None:
-    _WORKER.update(W_full=W_full, X_tr_feats=X_tr_feats, ref_labels=ref_labels, cfg=cfg)
+def _init_worker(W_full, X_tr_feats, ref_labels, cfg, candidates, construct) -> None:
+    _WORKER.update(W_full=W_full, X_tr_feats=X_tr_feats, ref_labels=ref_labels, cfg=cfg,
+                   candidates=candidates, construct=construct)
 
 
 def _explain_chunk(args) -> list[dict]:
     X, excl = args
     w = _WORKER
-    return [explain_instance(x, w["W_full"], w["X_tr_feats"], w["ref_labels"], w["cfg"], exclude=e)
+    return [explain_instance(x, w["W_full"], w["X_tr_feats"], w["ref_labels"], w["cfg"], exclude=e,
+                             candidates=w["candidates"], construct=w["construct"])
             for x, e in zip(X, excl)]
 
 

@@ -1,15 +1,12 @@
-"""Readable form of the STL formulae of explanations (paper case study).
+"""Helpers to read the STL formulae of explanations (paper case study).
 
 Formulae are built on standardized series (data.standardize_series), so atom thresholds are
-in standard deviations of their variable and time bounds are sample indices. to_text prints
-them in the units of the original series and in seconds: a threshold c on variable v is
-mean[v] + c * std[v], and index i is i / hz seconds. The windows of a temporal operator at the
-top of a formula are absolute (the formula is read at t = 0); those of a nested operator are
-relative to the time at which it is read, and are printed as offsets ("+0.2 s").
+in standard deviations of their variable and time bounds are sample indices. A threshold c on
+variable v is mean[v] + c * std[v] in the units of the original series (atom_threshold,
+to_original_units), and index i is i / hz seconds.
 
-Negations are first pushed down to the atoms (nnf), which changes no robustness value:
-not G = F not, not F = G not, De Morgan for and/or, and not (x <= c) is x >= c. Satisfaction
-is positive robustness, so atoms are printed with strict inequalities.
+nnf pushes negations down to the atoms, which changes no robustness value: not G = F not,
+not F = G not, De Morgan for and/or, and not (x <= c) is x >= c.
 """
 from __future__ import annotations
 
@@ -27,15 +24,13 @@ from .formula_sampler import F0
 class DatasetInfo:
     var_names: list[str]
     hz: float
-    units: list[str | None]     # None: undocumented, values are printed in the raw units of the archive
 
 
 # Channel order checked on the data: BasicMotions has the accelerometer first (all six
-# channels are near 0 for standing, accelerometer spread largest for running). The archive
-# documents neither unit; BasicMotions' accelerometer has gravity removed (|acc| ~ 0.8 standing).
+# channels are near 0 for standing, accelerometer spread largest for running).
 DATASET_INFO = {
-    "BasicMotions": DatasetInfo(["acc_x", "acc_y", "acc_z", "gyr_x", "gyr_y", "gyr_z"], 10.0, [None] * 6),
-    "Epilepsy": DatasetInfo(["acc_x", "acc_y", "acc_z"], 16.0, [None] * 3),
+    "BasicMotions": DatasetInfo(["acc_x", "acc_y", "acc_z", "gyr_x", "gyr_y", "gyr_z"], 10.0),
+    "Epilepsy": DatasetInfo(["acc_x", "acc_y", "acc_z"], 16.0),
 }
 
 
@@ -73,19 +68,6 @@ def window(node) -> tuple[int, int | None]:
     return node.left_time_bound, node.right_time_bound - 1
 
 
-def _seconds(i: int, hz: float) -> str:
-    return f"{i / hz:.3g} s"
-
-
-def _window_text(node, hz: float, nested: bool) -> str:
-    a, b = window(node)
-    sign = "+" if nested else ""
-    end = "the end" if b is None else f"{sign}{_seconds(b, hz)}"
-    if a == 0 and b is None and not nested:
-        return "the whole series"
-    return f"[{sign}{_seconds(a, hz)}, {end}]"
-
-
 def atom_threshold(atom: Atom, mean: np.ndarray, std: np.ndarray) -> float:
     """Threshold of the atom in the units of the original series."""
     return float(mean[atom.var_index] + atom.threshold * std[atom.var_index])
@@ -93,7 +75,7 @@ def atom_threshold(atom: Atom, mean: np.ndarray, std: np.ndarray) -> float:
 
 def to_original_units(phi, mean: np.ndarray, std: np.ndarray):
     """Copy of phi with every atom threshold in the units of the original series, to be
-    evaluated on the original series (missing values filled as in data.load_dataset).
+    evaluated on the original series.
 
     x_v > c on the standardized series is x~_v > mean[v] + c * std[v] on the original one, so
     every atom, hence the formula, is satisfied by the same series. Robustness is not kept: the
@@ -103,29 +85,6 @@ def to_original_units(phi, mean: np.ndarray, std: np.ndarray):
     for atom in _atoms(phi):
         atom.threshold = atom_threshold(atom, mean, std)
     return phi
-
-
-def to_text(phi, info: DatasetInfo, mean: np.ndarray, std: np.ndarray, _nested: bool = False) -> str:
-    """Readable form of phi, thresholds in original units and windows in seconds."""
-    def rec(node, nested):
-        if isinstance(node, Atom):
-            v = node.var_index
-            unit = f" {info.units[v]}" if info.units[v] else ""
-            return f"{info.var_names[v]} {'<' if node.lte else '>'} {atom_threshold(node, mean, std):.3g}{unit}"
-        if isinstance(node, Not):
-            return f"not ({rec(node.child, nested)})"
-        if isinstance(node, (And, Or)):
-            op = "and" if isinstance(node, And) else "or"
-            return f"({rec(node.left_child, nested)}) {op} ({rec(node.right_child, nested)})"
-        if isinstance(node, Globally):
-            return f"always in {_window_text(node, info.hz, nested)}: {rec(node.child, True)}"
-        if isinstance(node, Eventually):
-            return f"at some time in {_window_text(node, info.hz, nested)}: {rec(node.child, True)}"
-        if isinstance(node, Until):
-            return (f"({rec(node.left_child, True)}) until, within {_window_text(node, info.hz, nested)}, "
-                    f"({rec(node.right_child, True)})")
-        raise TypeError(f"unknown node type: {type(node).__name__}")
-    return rec(nnf(phi), _nested)
 
 
 def atom_spans(phi) -> list[tuple[Atom, int, int | None, bool]]:

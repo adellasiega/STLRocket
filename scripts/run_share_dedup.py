@@ -17,7 +17,7 @@ The lasso spreads weight over copies of the same feature (scripts/run_dedup_abla
 rule holding one copy leaves the others' weight in the denominator only. Two arms on the same
 fit/validation split and formula bank, as in scripts/run_explanation_ablation.py:
   full   lasso on all M columns
-  dedup  lasso on the columns kept by features.correlation_filter on the fit features in
+  dedup  lasso on the columns kept by experiment_lib.bank_filters.correlation_filter on the fit features in
          float64 at --dedup_threshold (|r| with every earlier kept column below it)
 Each arm explains the same series with the same RuleConfig. Per explained series the rows hold
 the run_explanation_ablation columns (rule, counts on fit and validation, faithfulness) and:
@@ -54,7 +54,9 @@ from run_ablation import load_train, split_ok
 from run_explanation_ablation import SPLITS, log, instance_rows
 from stlrocket.config import ExperimentConfig
 from stlrocket.data import standardize_series
-from stlrocket.features import build_formula_bank, correlation_filter
+from stlrocket.features import build_formula_bank
+from experiment_lib.bank_filters import correlation_filter
+from experiment_lib import rule_variants as rv
 from stlrocket.classifier import train_classifier
 from stlrocket import instance_rules as ir
 
@@ -124,12 +126,10 @@ def run(args, dataset: str, run_id: int) -> None:
     X = dict(zip(SPLITS, standardize_series(X_all[fit_idx], X_all[val_idx])))
     cfg = ExperimentConfig(
         dataset=dataset, n_formulas=args.n_formulas, depth_max=args.depth, until_weight=0.0,
-        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, n_run=1, base_seed=args.base_seed,
-        output_dir=str(out_dir), device=args.device,
-        # fields of the old explanation pipeline, unused here
-        explain=False, pool_size=0, precision_threshold=0.0,
+        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
+        device=args.device,
     )
-    rcfg = ir.RuleConfig(n_max=args.n_max, beam_width=args.beam_width, confidence=args.confidence,
+    rcfg = rv.VariantConfig(n_max=args.n_max, beam_width=args.beam_width, confidence=args.confidence,
                          candidates=args.candidates, construction=args.construction)
     t = time.perf_counter()
     _, F_fit_all, F_val_all, _ = build_formula_bank(X["fit"], X["val"], y[fit_idx], cfg, seed)
@@ -155,7 +155,7 @@ def run(args, dataset: str, run_id: int) -> None:
         rows = []
         for own in SPLITS:
             # each fit series is left out of its own counts
-            rules = ir.explain_instances(F[own][explained[own]], W, F["fit"], pred["fit"], rcfg, n_jobs=args.n_jobs,
+            rules = rv.explain_instances(F[own][explained[own]], W, F["fit"], pred["fit"], rcfg, n_jobs=args.n_jobs,
                                          exclude=explained[own].tolist() if own == "fit" else None)
             base_rows = instance_rows(rules, explained[own], own, F, pred, W)
             rows += [{**a, **b} for a, b in zip(base_rows, share_rows(rules, explained[own], F[own], W, copies))]
@@ -199,9 +199,9 @@ def main():
     p.add_argument("--cut_point", type=float, default=1.0)
     p.add_argument("--dedup_threshold", type=float, default=0.999999,
                    help="|r| at which two columns count as copies (dedup arm and share_groups)")
-    defaults = ir.RuleConfig()
-    p.add_argument("--construction", default=defaults.construction, choices=ir.CONSTRUCTIONS)
-    p.add_argument("--candidates", default=defaults.candidates, choices=ir.CANDIDATE_METHODS)
+    defaults = rv.VariantConfig()
+    p.add_argument("--construction", default=defaults.construction, choices=list(rv.CONSTRUCTIONS))
+    p.add_argument("--candidates", default=defaults.candidates, choices=list(rv.CANDIDATE_METHODS))
     p.add_argument("--confidence", type=float, default=defaults.confidence)
     p.add_argument("--n_max", type=int, default=defaults.n_max, help="max literals per rule")
     p.add_argument("--beam_width", type=int, default=defaults.beam_width)

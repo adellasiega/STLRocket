@@ -11,7 +11,7 @@ Everything is written to OUT_DIR/<dataset>/run<r>/:
                       formulae (indices into the bank) and their logit weights;
                       "selection": the CV curve over the lambda path, and the model size
                       and balanced accuracy at the best-CV lambda next to the selected
-                      1-SE one (classifier.selection_diagnostics)
+                      1-SE one (experiment_lib.lasso_diagnostics.selection_diagnostics)
   series_stats.npz    mean, std: per-variable train statistics of the original series.
                       Thresholds are in standardized units: c on variable v is
                       mean[v] + c * std[v] in the original units
@@ -23,7 +23,7 @@ Everything is written to OUT_DIR/<dataset>/run<r>/:
   rules_train.csv     one row per series: its instance rule as literals (formula index,
   rules_test.csv      direction, cut), its simplified STL formula, the formula's metrics on
                       train and test (the explained series itself left out), the share of
-                      the rule's formulae (instance_rules.margin_share, nan if tied) and
+                      the rule's formulae (experiment_lib.rule_analysis.margin_share, nan if tied) and
                       tied: whether the series' top logit is not unique (its predicted class
                       is an index tie-break)
   global_rules.csv    the rules of each class's global explanation, raw and simplified
@@ -58,9 +58,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from stlrocket.config import ExperimentConfig
 from stlrocket.data import load_dataset
 from stlrocket.features import build_formula_bank, eval_robustness
-from stlrocket.classifier import train_classifier, evaluate_classifier, selection_diagnostics
+from stlrocket.classifier import train_classifier, evaluate_classifier
 from stlrocket.formula_sampler import F0
 from stlrocket import instance_rules as ir
+from experiment_lib import rule_variants as rv
+from experiment_lib.lasso_diagnostics import selection_diagnostics
+from experiment_lib.rule_analysis import margin_share, tied_predictions
 
 SPLITS = ("train", "test")
 METRICS = ("support", "tp", "precision", "coverage")
@@ -99,12 +102,10 @@ def run(args, dataset: str, run_id: int) -> None:
     X_tr, y_tr_raw, X_te, y_te_raw, series_mean, series_std = load_dataset(dataset, return_stats=True)
     cfg = ExperimentConfig(
         dataset=dataset, n_formulas=args.n_formulas, depth_max=args.depth, until_weight=0.0,
-        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, n_run=1, base_seed=args.base_seed,
-        output_dir=str(out), device=args.device,
-        # fields of the old explanation pipeline, unused here
-        explain=False, pool_size=0, precision_threshold=0.0,
+        cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
+        device=args.device,
     )
-    rcfg = ir.RuleConfig(n_max=args.n_max, beam_width=args.beam_width,
+    rcfg = rv.VariantConfig(n_max=args.n_max, beam_width=args.beam_width,
                          confidence=args.confidence, min_new_share=args.min_new_share,
                          candidates=args.candidates, construction=args.construction)
     (out / "config.json").write_text(json.dumps(
@@ -149,13 +150,13 @@ def run(args, dataset: str, run_id: int) -> None:
     if len(selected) == 0:
         log(f"{dataset} run {run_id}: empty model, nothing to explain")
         return
-    tied = {s: ir.tied_predictions(F[s], W) for s in SPLITS}
+    tied = {s: tied_predictions(F[s], W) for s in SPLITS}
 
     # Instance rules, scored as their simplified STL formula
     rule_tables = {}
     for own in SPLITS:
         t = time.perf_counter()
-        rules = ir.explain_instances(F[own], W, F_tr, pred["train"], rcfg, train=own == "train",
+        rules = rv.explain_instances(F[own], W, F_tr, pred["train"], rcfg, train=own == "train",
                                      n_jobs=args.n_jobs)
         times[f"rules_{own}_s"] = time.perf_counter() - t
         if own == "train":
@@ -167,7 +168,7 @@ def run(args, dataset: str, run_id: int) -> None:
                    "k": r["k"], "n_literals": len(r["literals"]), "literals": json.dumps(r["literals"]),
                    "lcb_train": r["lcb"], "size_raw": 0, "size": 0,
                    **{c: np.nan for s in SPLITS for c in metric_cols(s, dict.fromkeys(METRICS))},
-                   "share": ir.margin_share(F[own][i], W, [j for j, _, _ in r["literals"]])
+                   "share": margin_share(F[own][i], W, [j for j, _, _ in r["literals"]])
                             if r["literals"] else np.nan,
                    "tied": bool(tied[own][i]), "rule": ""}
             phi = ir.rule_formula(r["literals"], formulas, sigma, X_tr)
@@ -214,7 +215,7 @@ def run(args, dataset: str, run_id: int) -> None:
         found = df[df.n_literals > 0]
         summary[f"rules_{own}"] = {
             "found": int(len(found)), "of": int(len(df)),
-            **{f"pooled_prec_{s}": float(found[f"tp_{s}"].sum() / max(found[f"support_{s}"].sum(), 1)) for s in SPLITS},
+            **{f"mean_prec_{s}": float(found[f"prec_{s}"].mean()) for s in SPLITS},   # nan (no support) skipped
             **{f"mean_coverage_{s}": float(found[f"coverage_{s}"].mean()) for s in SPLITS},
             "mean_lcb_train": float(found.lcb_train.mean()), "mean_length": float(found.n_literals.mean()),
             "mean_size": float(found["size"].mean()) if len(found) else float("nan"),
@@ -227,8 +228,8 @@ def run(args, dataset: str, run_id: int) -> None:
                              "macro_coverage": float(simp[simp.evaluated_on == s].coverage.mean())} for s in SPLITS}
     summary["global"]["mean_rules"] = float(simp[simp.evaluated_on == "train"].n_rules.mean())
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
-    log(f"{dataset} run {run_id} done: test rules pooled precision "
-        f"{summary['rules_test']['pooled_prec_test']:.3f}, global macro precision "
+    log(f"{dataset} run {run_id} done: test rules mean precision "
+        f"{summary['rules_test']['mean_prec_test']:.3f}, global macro precision "
         f"{summary['global']['test']['macro_precision']:.3f} on test")
 
 
@@ -240,10 +241,10 @@ def main():
     p.add_argument("--n_formulas", type=int, default=10000)
     p.add_argument("--cv", type=int, default=3)
     p.add_argument("--cut_point", type=float, default=1.0)
-    defaults = ir.RuleConfig()
-    p.add_argument("--construction", choices=ir.CONSTRUCTIONS, default=defaults.construction,
+    defaults = rv.VariantConfig()
+    p.add_argument("--construction", choices=list(rv.CONSTRUCTIONS), default=defaults.construction,
                    help="how an instance rule is built")
-    p.add_argument("--candidates", choices=ir.CANDIDATE_METHODS, default=defaults.candidates,
+    p.add_argument("--candidates", choices=list(rv.CANDIDATE_METHODS), default=defaults.candidates,
                    help="attribution that selects and ranks the candidate formulae")
     p.add_argument("--n_max", type=int, default=defaults.n_max, help="max literals per rule")
     p.add_argument("--beam_width", type=int, default=defaults.beam_width, help="beam search only")

@@ -37,8 +37,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from stlrocket.data import standardize_series
-from stlrocket.features import build_formula_bank, build_decorrelated_formula_bank
-from stlrocket.classifier import train_classifier, evaluate_classifier, selection_diagnostics
+from stlrocket.features import build_formula_bank
+from stlrocket.classifier import train_classifier, evaluate_classifier
+from experiment_lib.bank_filters import build_decorrelated_formula_bank
+from experiment_lib.lasso_diagnostics import selection_diagnostics
 from run_ablation import load_train, make_config, n_selected, split_ok, float_or_none
 
 

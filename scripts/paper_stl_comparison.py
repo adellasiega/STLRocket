@@ -1,15 +1,14 @@
 #!/usr/bin/env python
 """
 Table of the paper comparing STLRocket with the two STL learners (Bombara and Belta's decision
-tree and TLINet) and MultiRocket-Hydra, on the resamples of scripts/run_resample_comparison.sh.
+tree and ROGE) and MultiRocket-Hydra, on the resamples of scripts/run_resample_comparison.sh.
 
     python scripts/paper_stl_comparison.py [--res_dir results/comparison_resamples] \
         [--out paper/tables/stl_comparison.tex] [--n_runs 30]
 
 Per dataset and method: mean and standard deviation of the test balanced accuracy over the
 n_runs resamples, best of the four methods in bold; a method with fewer runs on a dataset is
-shown as "--". TLINet is also shown read as exact STL (bacc_test_exact: the max and min over
-the windows of its formulas, instead of the sparse softmax by which it is trained and scored).
+shown as "--".
 The summary rows (mean, mean rank, wins / ties / losses and Holm-adjusted p-value against
 STLRocket, model size, time) use the datasets where every method with at least one complete
 dataset is complete; a method with none is left out of them. The tests are those of
@@ -21,7 +20,7 @@ balanced accuracy, with two decimals, on 10 of the datasets, under its own proto
 3 seeds); it is in neither the bold nor the summary rows. The script also prints the test
 accuracy (acc_test) of the other methods on those 10 datasets, to compare on the same metric.
 
-Model size: STLRocket, number of formulae with a nonzero weight; Bombara and Belta and TLINet,
+Model size: STLRocket, number of formulae with a nonzero weight; Bombara and Belta and ROGE,
 total node count of the class formulae. Time: whole pipeline (features, training with model
 selection, prediction) in seconds, mean over runs, median over datasets.
 Prints the numbers quoted in the text. Needs only numpy and scipy.
@@ -37,7 +36,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import friedmanchisquare, wilcoxon
 
-METHODS = {"stlrocket": "STLRocket", "bombara": "Bombara--Belta", "tlinet": "TLINet",
+METHODS = {"stlrocket": "STLRocket", "bombara": "Bombara--Belta", "roge": "ROGE",
            "multirockethydra": "MultiRocket-Hydra"}
 # STELLE, test accuracy as reported in Table 2 of Ferfoglia et al., arXiv:2511.04244 (2025)
 STELLE = {"ArticularyWordRecognition": 0.95, "AtrialFibrillation": 0.33, "BasicMotions": 0.96, "Cricket": 0.88,
@@ -45,7 +44,7 @@ STELLE = {"ArticularyWordRecognition": 0.95, "AtrialFibrillation": 0.33, "BasicM
           "Handwriting": 0.20, "Libras": 0.71}
 REFERENCE = "stlrocket"
 ALPHA = 0.05
-SIZE_KEY = {"stlrocket": "n_selected", "bombara": "formula_size", "tlinet": "formula_size"}
+SIZE_KEY = {"stlrocket": "n_selected", "bombara": "formula_size", "roge": "formula_size"}
 
 
 def holm(p: np.ndarray) -> np.ndarray:
@@ -93,19 +92,18 @@ def main():
         print(f"{METHODS[m]}: complete on {len(complete[m])} / {len(datasets)} datasets")
     print(f"summary over {len(common)} datasets: {', '.join(summarized)}")
 
-    cols = shown[:3] + ["tlinet_exact"] + shown[3:] + ["stelle"]
-    head = [METHODS[m] for m in shown[:3]] + [r"TLINet (STL)"] + [METHODS[m] for m in shown[3:]] + [r"STELLE$^\dagger$"]
+    cols = shown + ["stelle"]
+    head = [METHODS[m] for m in shown] + [r"STELLE$^\dagger$"]
     lines = [r"\begin{table}[t]", r"\centering",
              r"\caption{Test balanced accuracy of STLRocket, of the STL learners of Bombara and Belta~\cite{bombara_offline_2021} "
-             r"and TLINet~\cite{li_learning_2023}, and of MultiRocket-Hydra on each dataset: mean $\pm$ standard deviation "
+             r"and Nenzi et al.\ (ROGE)~\cite{nenzi_robust_2017}, and of MultiRocket-Hydra on each dataset: mean $\pm$ standard deviation "
              f"over {args.n_runs} resamples, best of the four methods in bold (-- : not all resamples complete). "
-             r"TLINet (STL) is TLINet with its formulae read with the exact STL semantics. "
              r"$^\dagger$STELLE~\cite{ferfoglia_guided_2025}: test accuracy (not balanced) as reported by its authors, "
              r"on the $10$ datasets they evaluate, under their protocol; not included in the bold or summary rows. "
              f"Summary rows over the {len(common)} datasets where every method is complete: mean, mean rank (1 is best), "
              r"datasets where the method is better / equal / worse than STLRocket, $p$-value of the two-sided Wilcoxon "
              r"signed-rank test against STLRocket, Holm-adjusted over all pairs of methods; median over datasets of the "
-             r"model size (STLRocket: formulae with nonzero weight; Bombara--Belta and TLINet: nodes of all class "
+             r"model size (STLRocket: formulae with nonzero weight; Bombara--Belta and ROGE: nodes of all class "
              r"formulae) and of the time of the whole pipeline in seconds.}",
              r"\label{tab:stl_comparison}", r"\scriptsize", r"\setlength{\tabcolsep}{3pt}",
              r"\begin{tabular}{l" + "c" * len(cols) + "}", r"\toprule",
@@ -118,13 +116,13 @@ def main():
             if c == "stelle":
                 cells.append(f"{STELLE[d]:.2f}" if d in STELLE else "--")
                 continue
-            m, key = ("tlinet", "bacc_test_exact") if c == "tlinet_exact" else (c, "bacc_test")
+            m, key = c, "bacc_test"
             if d not in complete[m]:
                 cells.append("--")
                 continue
             mu, sd = stat(rows, m, d, key)
             s = f"{mu:.3f} $\\pm$ {sd:.3f}"
-            cells.append(f"\\textbf{{{s}}}" if c != "tlinet_exact" and round(mu, 3) == round(best, 3) else s)
+            cells.append(f"\\textbf{{{s}}}" if round(mu, 3) == round(best, 3) else s)
         lines.append(f"{d} & " + " & ".join(cells) + r" \\")
 
     # summary over the common datasets
@@ -155,10 +153,6 @@ def main():
             summary[m] = s
         for (a, b), p in p_holm.items():
             print(f"  {METHODS[a]} vs {METHODS[b]}: mean diff {np.mean(acc[a] - acc[b]):+.3f}, Holm p = {p:.3g}")
-        if "tlinet" in summarized:
-            ex = np.array([stat(rows, "tlinet", d, "bacc_test_exact")[0] for d in common])
-            summary["tlinet_exact"] = {"mean": ex.mean()}
-            print(f"  TLINet exact STL: mean {ex.mean():.3f} (vs {acc['tlinet'].mean():.3f} as scored by its authors)")
 
     def med(m, key):
         if m not in summarized or not common:
@@ -185,8 +179,8 @@ def main():
               row("Mean rank", lambda c: get(c, "rank", lambda x: f"{x:.2f}")),
               row("W / T / L vs STLRocket", lambda c: get(c, "wtl", lambda x: " / ".join(map(str, x)))),
               row(r"$p$ vs STLRocket (Holm)", lambda c: get(c, "p", lambda x: f"\\textbf{{{fmt_p(x)}}}" if x < ALPHA else fmt_p(x))),
-              row("Model size", lambda c: "--" if c in ("tlinet_exact", "stelle") else fmt_n(med(c, "size"))),
-              row("Time (s)", lambda c: "--" if c in ("tlinet_exact", "stelle") else fmt_n(med(c, "time"))),
+              row("Model size", lambda c: "--" if c == "stelle" else fmt_n(med(c, "size"))),
+              row("Time (s)", lambda c: "--" if c == "stelle" else fmt_n(med(c, "time"))),
               r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     out = Path(args.out)
     out.write_text("\n".join(lines) + "\n")
