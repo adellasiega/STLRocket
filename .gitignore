@@ -6,6 +6,7 @@ env/
 
 # Paper: its own git repo, synced with Overleaf
 paper/
+paper-ijcai/
 # Prsentation: same
 presentation/
 

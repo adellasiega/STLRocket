@@ -16,7 +16,8 @@ Instance explanations (one per explained series):
   iaxp       the inflated AXp (abductive.inflated_axp): the bounds of axp widened as far as possible
   piaxp      the probabilistic inflated AXp (abductive.probabilistic_inflated_axp): literals that keep
              the prediction with probability >= --piaxp_delta, estimated with --piaxp_samples draws
-             from the product of the train marginals of the selected formulae
+             from the product of the train marginals of the selected formulae; with several
+             --piaxp_delta values, one method piaxp@<delta> per value (same draws for all)
   lore       LORE (Guidotti et al. 2018; package lore_sa, TabularGeneticGeneratorLore with its
              defaults): the root-to-leaf path of the series in a decision tree fitted to a
              genetic neighbourhood of 1000 synthetic samples
@@ -459,7 +460,15 @@ def surrogate_scores(sur: dict, pred_tr: np.ndarray, pred_te: np.ndarray) -> lis
     return out
 
 
+def piaxp_methods(deltas: list[float]) -> dict:
+    """Method name -> delta: "piaxp" for a single delta, else "piaxp@<delta>" for each."""
+    return {"piaxp": deltas[0]} if len(deltas) == 1 else {f"piaxp@{d:g}": d for d in deltas}
+
+
 def run(args, dataset: str, run_id: int) -> None:
+    piaxp = piaxp_methods(args.piaxp_delta)
+    def expand(ms):
+        return [n for m in ms for n in (piaxp if m == "piaxp" else [m])]
     out_dir = Path(args.out_dir)
     prefix = out_dir / f"{dataset}_run{run_id}"
     done_path = Path(f"{prefix}.done.json")
@@ -474,7 +483,7 @@ def run(args, dataset: str, run_id: int) -> None:
             log(f"{dataset} run {run_id}: status {prev.get('status')}, nothing to add to, skipped")
             return
         prev_methods = set(pd.read_csv(f"{prefix}.summary.csv").method)
-        methods = [m for m in args.add if m not in prev_methods]
+        methods = [m for m in expand(args.add) if m not in prev_methods]
         if not methods:
             log(f"{dataset} run {run_id}: already has {args.add}, skipped")
             return
@@ -483,7 +492,7 @@ def run(args, dataset: str, run_id: int) -> None:
         log(f"{dataset} run {run_id}: already complete, skipped")
         return
     else:
-        methods = [m for m in METHODS if m not in args.skip]
+        methods = expand([m for m in METHODS if m not in args.skip])
     out_dir.mkdir(parents=True, exist_ok=True)
     seed = args.base_seed + run_id
     done = {"dataset": dataset, "run": run_id, "seed": seed, "args": vars(args)}
@@ -535,7 +544,7 @@ def run(args, dataset: str, run_id: int) -> None:
     lux = Lux(F_tr, W, S, pred["train"], xcfg) if "lux" in methods else None
     D = {s: anchors.bins(F[s]) for s in SPLITS} if anchors else None
     lo, hi = F_tr.min(axis=0), F_tr.max(axis=0)     # AXp domain: the box of the train values
-    sampler = MarginalSampler(F_tr, W, args.piaxp_samples) if "piaxp" in methods else None
+    sampler = MarginalSampler(F_tr, W, args.piaxp_samples) if set(piaxp) & set(methods) else None
     prev_att = {}                                    # append: series each sampled method attempted
     if append:
         for r in prev_inst[prev_inst.method.isin(SAMPLED)].itertuples():
@@ -554,12 +563,14 @@ def run(args, dataset: str, run_id: int) -> None:
                                         exclude=list(idx) if own == "train" else None)
             t_ours = (time.perf_counter() - t) / len(idx)
             res["stlrocket"] = [("ok" if r["literals"] else "not_found", r, t_ours) for r in ours]
-        if "piaxp" in methods:
-            res["piaxp"] = []
+        for name, delta in piaxp.items():
+            if name not in methods:
+                continue
+            res[name] = []
             for i, sd in zip(idx, seeds):
                 t = time.perf_counter()
-                r = probabilistic_inflated_axp(F[own][i], W, lo, hi, sampler, delta=args.piaxp_delta, seed=sd)
-                res["piaxp"].append(("ok" if r["sufficient"] else "not_found", r, time.perf_counter() - t))
+                r = probabilistic_inflated_axp(F[own][i], W, lo, hi, sampler, delta=delta, seed=sd)
+                res[name].append(("ok" if r["sufficient"] else "not_found", r, time.perf_counter() - t))
         for name, fn in (("axp", axp), ("iaxp", inflated_axp)):
             if name in methods:
                 res[name] = []
@@ -593,7 +604,7 @@ def run(args, dataset: str, run_id: int) -> None:
                         extra = {"rule": json.dumps(r["literals"]), "lcb_train": r["lcb"]}
                     elif method in ("axp", "iaxp"):
                         extra = {"rule": json.dumps(r["literals"]), "n_features": len(r["features"])}
-                    elif method == "piaxp":
+                    elif method in piaxp:
                         extra = {"rule": json.dumps(r["literals"]), "n_features": len(r["features"]),
                                  "est_precision": r["est_precision"]}
                     elif method == "lore":
@@ -728,8 +739,9 @@ def main():
                    help="LUX: neighbours per class, as a share of the class (<= 1) or a count")
     p.add_argument("--max_timeouts", type=int, default=8,
                    help="LORE, LUX, Anchors: consecutive timeouts after which the method stops for the run")
-    p.add_argument("--piaxp_delta", type=float, default=0.95,
-                   help="probabilistic inflated AXp: probability the literals must keep (as Anchors' threshold)")
+    p.add_argument("--piaxp_delta", type=float, nargs="+", default=[0.95],
+                   help="probabilistic inflated AXp: probability the literals must keep (as Anchors' "
+                        "threshold); several values give the methods piaxp@<delta>")
     p.add_argument("--piaxp_samples", type=int, default=2000,
                    help="probabilistic inflated AXp: Monte Carlo draws per explanation")
     p.add_argument("--add", nargs="*", default=[], choices=list(METHODS),

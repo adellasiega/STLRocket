@@ -16,6 +16,8 @@
 #   DRY_RUN=1 bash scripts/run_instance_comparison.sh    # print every task's command, submit nothing
 #   ONLY=BasicMotions RUNS="0" bash scripts/run_instance_comparison.sh   # smoke test
 #   ADD=piaxp bash scripts/run_instance_comparison.sh    # add a method to complete runs
+#   PIAXP_SWEEP=1 bash scripts/run_instance_comparison.sh  # ours and PIAXp at each of PIAXP_DELTAS,
+#                                         # into results/piaxp_sweep (scripts/analyze_piaxp_sweep.py)
 #
 # Each array task runs one (dataset, run); results go to OUT_DIR/<dataset>_run<r>.*.
 # A run whose .done.json exists is skipped, so resubmitting the array only redoes
@@ -37,6 +39,11 @@
 PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
 OUT_DIR="${PROJECT_DIR}/results/local_comparison"
+PIAXP_DELTAS="0.95"
+if [[ -n "$PIAXP_SWEEP" ]]; then   # same models and series; only ours and PIAXp, at several deltas
+    OUT_DIR="${PROJECT_DIR}/results/piaxp_sweep"
+    PIAXP_DELTAS="0.5 0.6 0.7 0.8 0.85 0.9 0.95"
+fi
 
 # The 26 datasets and 10 runs of scripts/run_explanations.sh
 DATASETS=(
@@ -46,6 +53,7 @@ DATASETS=(
     RacketSports SelfRegulationSCP1 SelfRegulationSCP2 StandWalkJump UWaveGestureLibrary
 )
 SKIP="tree ripper"         # global surrogates
+[[ -n "$PIAXP_SWEEP" ]] && SKIP="axp iaxp lore lux anchors tree ripper"
 RUNS=(${RUNS:-0 1 2 3 4 5 6 7 8 9})
 [[ -n "$ONLY" ]] && DATASETS=($ONLY)
 
@@ -87,7 +95,7 @@ task_command() {  # $1 = task id -> prints the python command
         --n_max "$N_MAX" --confidence "$CONFIDENCE" --min_new_share "$MIN_NEW_SHARE" \
         --anchor_threshold "$ANCHOR_THRESHOLD" --anchor_timeout "$ANCHOR_TIMEOUT" \
         --lore_timeout "$LORE_TIMEOUT" --max_timeouts "$MAX_TIMEOUTS" --anchor_mem_gb "$ANCHOR_MEM_GB" \
-        --max_explained "$MAX_EXPLAINED" \
+        --max_explained "$MAX_EXPLAINED" --piaxp_delta $PIAXP_DELTAS \
         $([[ -n "$SKIP" ]] && echo --skip $SKIP) \
         $([[ -n "$ADD" ]] && echo --add $ADD) \
         --out_dir "$OUT_DIR"
@@ -105,7 +113,7 @@ if [[ -z "$SLURM_ARRAY_TASK_ID" ]]; then
     fi
     mkdir -p logs/slurm "$OUT_DIR"
     # The task list depends on ONLY and RUNS: pass them to the tasks.
-    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",ADD="$ADD" --array=0-$(( N_TASKS - 1 )) "$0"
+    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",ADD="$ADD",PIAXP_SWEEP="$PIAXP_SWEEP" --array=0-$(( N_TASKS - 1 )) "$0"
     exit $?
 fi
 
