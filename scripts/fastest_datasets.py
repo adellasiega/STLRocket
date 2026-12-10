@@ -3,7 +3,7 @@
 Print the N datasets with the lowest mean time (feature build + fit) per run at
 M=10000 in a previous ablation, summed over depths, space separated.
 
-    python scripts/fastest_datasets.py results/ablation/full/*.csv --n 10
+    python scripts/fastest_datasets.py results/ablation_old/full/*.csv --n 10
 """
 import argparse
 

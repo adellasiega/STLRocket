@@ -20,7 +20,7 @@
 # ============================== configuration ==============================
 PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
-OUT_DIR="${PROJECT_DIR}/results/ablation/until_d2"
+OUT_DIR="${PROJECT_DIR}/results/ablation_old/until_d2"
 
 # The 10 datasets with the lowest time per run (Until feature build + lasso fit) at M=10000 in
 # results/old_scheme/ablation/full_until_d1 (10 to 170 s at depth 1), leaving out

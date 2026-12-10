@@ -26,7 +26,7 @@
 # ============================== configuration ==============================
 PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
-OUT_DIR="${OUT_DIR:-${PROJECT_DIR}/results/ablation/explanations_v2}"   # explanations/: first, partial ablation with older code
+OUT_DIR="${OUT_DIR:-${PROJECT_DIR}/results/ablation_old/explanations_v2}"   # explanations/: first, partial ablation with older code
 
 # The datasets of the main ablation (scripts/run_ablation.sh), without Handwriting (too few
 # series per class to split) and the three at chance (AtrialFibrillation, StandWalkJump,

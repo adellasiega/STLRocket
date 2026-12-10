@@ -205,7 +205,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--cut_point", type=float, default=1.0)
     p.add_argument("--base_seed", type=int, default=0)
     p.add_argument("--device", type=str, default="cpu")
-    p.add_argument("--output", type=str, default="results/ablation/dedup/dedup.csv")
+    p.add_argument("--output", type=str, default="results/ablation_old/dedup/dedup.csv")
     args = p.parse_args()
     if None not in args.dedup_thresholds:
         p.error("--dedup_thresholds must include none, the reference arm")

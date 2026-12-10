@@ -16,7 +16,7 @@
 # Each array task runs one (dataset, depth) for RUNS_PER_TASK consecutive runs (seed = BASE_SEED
 # + run), so both arms are paired with each other and with run_explanation_ablation.sh at depth 2.
 # Depth 1 is included because duplicates inflate the lasso mostly there
-# (results/ablation/dedup). Complete runs are skipped, so resubmitting only redoes unfinished ones.
+# (results/ablation_old/dedup). Complete runs are skipped, so resubmitting only redoes unfinished ones.
 #
 # After the array drains:
 #   sacct -j <JOBID> -X --format=JobID,State,Elapsed,MaxRSS | grep -v COMPLETED
@@ -24,7 +24,7 @@
 # ============================== configuration ==============================
 PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
-OUT_DIR="${PROJECT_DIR}/results/ablation/share_dedup"   # one subdirectory per depth
+OUT_DIR="${PROJECT_DIR}/results/ablation_old/share_dedup"   # one subdirectory per depth
 
 # The datasets of the explanation ablation (scripts/run_explanation_ablation.sh)
 DATASETS=(

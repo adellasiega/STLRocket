@@ -18,28 +18,35 @@
 #
 # After the array drains:
 #   sacct -j <JOBID> -X --format=JobID,State,Elapsed,MaxRSS | grep -v COMPLETED
-#   python scripts/plot_ablation.py results/ablation/full/*.csv
+#   python scripts/plot_ablation.py --res_dir results/ablation/depth_budget
+#
+# Stage 1 (depth x M, no Until) uses the defaults below. Stage 2 (Until vs no Until at the
+# best depth d* and number of formulae M* of stage 1) overrides them, e.g.
+#   DEPTHS="2" N_FORMULAS="10000" UNTIL_WEIGHTS="0 1" \
+#       OUT_DIR=/share/ai-lab/adsiega/STLRocket/results/ablation/until bash scripts/run_ablation.sh
 
 # ============================== configuration ==============================
 PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
-OUT_DIR="${PROJECT_DIR}/results/ablation/full"
+OUT_DIR="${OUT_DIR:-${PROJECT_DIR}/results/ablation/depth_budget}"
+
+# The 10 datasets shared by the classifier ablations (depth x M, Until, cut point, classifier):
+# np.random.default_rng(0).choice(pool, 10, replace=False), pool = the 26 UEA datasets sorted
+# case-insensitively, minus the three at chance (AtrialFibrillation, StandWalkJump,
+# SelfRegulationSCP2) and Handwriting (too few series per class for the fit/val split).
+DATASETS=(
+    ArticularyWordRecognition BasicMotions DuckDuckGeese EigenWorms Epilepsy
+    EthanolConcentration FaceDetection Heartbeat PenDigits RacketSports
+)
 
 # Swept across array tasks
-DATASETS=(
-    ArticularyWordRecognition AtrialFibrillation BasicMotions Cricket
-    DuckDuckGeese EigenWorms Epilepsy EthanolConcentration ERing FaceDetection
-    FingerMovements HandMovementDirection Handwriting Heartbeat Libras LSST
-    MotorImagery NATOPS PenDigits PEMS-SF PhonemeSpectra RacketSports
-    SelfRegulationSCP1 SelfRegulationSCP2 StandWalkJump UWaveGestureLibrary
-)
-DEPTHS=(1 2 3)
-UNTIL_WEIGHTS=(0)
+read -r -a DEPTHS <<< "${DEPTHS:-1 2 3}"
+read -r -a UNTIL_WEIGHTS <<< "${UNTIL_WEIGHTS:-0}"
 N_RUNS=10
 RUNS_PER_TASK=2   # runs done sequentially in one task; raise it if the array exceeds the limit
 
 # Swept inside each task (cheap: no extra feature builds)
-N_FORMULAS=(100 500 1000 5000 10000)
+read -r -a N_FORMULAS <<< "${N_FORMULAS:-100 300 1000 3000 10000 30000}"
 
 # Fixed
 FIT_INTERCEPT=false

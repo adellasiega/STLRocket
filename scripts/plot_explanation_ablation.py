@@ -2,7 +2,7 @@
 """
 Plots the validation ablation of the explanation method (scripts/run_explanation_ablation.py).
 
-    python scripts/plot_explanation_ablation.py [--res_dir results/ablation/explanations_v2] [--out_dir results/figures]
+    python scripts/plot_explanation_ablation.py [--res_dir results/ablation_old/explanations_v2] [--out_dir results/figures]
 
 Metrics are those of the instance rules of the validation series (evaluated on validation) and
 of the global explanations on validation, all w.r.t. the model's predictions. Runs whose model
@@ -202,7 +202,7 @@ def plot_simplification(simp: pd.DataFrame):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--res_dir", default="results/ablation/explanations_v2")
+    ap.add_argument("--res_dir", default="results/ablation_old/explanations_v2")
     ap.add_argument("--out_dir", default="results/figures")
     ap.add_argument("--confidence", type=float, default=0.95, help="confidence of the per-dataset figures")
     args = ap.parse_args()

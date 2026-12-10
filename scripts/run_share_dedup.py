@@ -211,7 +211,7 @@ def main():
     p.add_argument("--device", default="cpu")
     p.add_argument("--n_jobs", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)),
                    help="processes for the instance rules (default: the SLURM allocation, else 1)")
-    p.add_argument("--out_dir", default="results/ablation/share_dedup")
+    p.add_argument("--out_dir", default="results/ablation_old/share_dedup")
     args = p.parse_args()
     for dataset in args.datasets:
         for run_id in args.runs:

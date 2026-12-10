@@ -5,7 +5,7 @@ one standard error), from two runs of scripts/run_explanation_ablation.py that d
 in --cut_point (same datasets, runs and seeds, hence the same formula bank, splits and CV
 folds; one variant each, e.g. ordered_scan, gxi, 0.95):
 
-    python scripts/compare_cut_point.py --cut1 results/ablation/cut1 --cut0 results/ablation/cut0
+    python scripts/compare_cut_point.py --cut1 results/ablation_old/cut1 --cut0 results/ablation_old/cut0
 
 Runs are paired by (dataset, run). Per metric: the mean over runs of each dataset for both
 cut points, then over datasets the mean of each, the mean difference (cut 0 - cut 1), the
@@ -84,8 +84,8 @@ def to_latex(t: pd.DataFrame) -> str:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--cut1", type=Path, default=Path("results/ablation/cut1"))
-    ap.add_argument("--cut0", type=Path, default=Path("results/ablation/cut0"))
+    ap.add_argument("--cut1", type=Path, default=Path("results/ablation_old/cut1"))
+    ap.add_argument("--cut0", type=Path, default=Path("results/ablation_old/cut0"))
     ap.add_argument("--out", type=Path, default=Path("results/figures/cut_point_table.tex"))
     args = ap.parse_args()
     d1, d0 = load(args.cut1), load(args.cut0)

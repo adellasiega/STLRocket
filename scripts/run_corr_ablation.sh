@@ -15,14 +15,14 @@
 #
 # Each array task runs one dataset for RUNS_PER_TASK consecutive runs and all thresholds.
 # The unfiltered arm is not run here: it is the until_weight=0 arm of the Until ablation
-# (results/ablation/until_d2), which has the same datasets, seeds, depth, M and classifier
+# (results/ablation_old/until_d2), which has the same datasets, seeds, depth, M and classifier
 # settings. seed = BASE_SEED + run, so every threshold is paired with it on the same
 # fit/validation split and formula stream (the filtered bank is that stream, filtered).
 
 # ============================== configuration ==============================
 PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
-OUT_DIR="${PROJECT_DIR}/results/ablation/corr_d2"
+OUT_DIR="${PROJECT_DIR}/results/ablation_old/corr_d2"
 
 # Keep in sync with run_until_ablation.sh
 DATASETS=(
