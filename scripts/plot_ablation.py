@@ -58,7 +58,8 @@ plt.rcParams.update({
 
 
 def load_rows(res_dir: Path) -> pd.DataFrame:
-    df = pd.concat([pd.read_csv(f) for f in sorted(res_dir.glob("*.csv"))], ignore_index=True)
+    df = pd.concat([pd.read_csv(f) for f in sorted(res_dir.glob("*.csv")) if f.stat().st_size > 0],
+                   ignore_index=True)  # empty: a task still running
     df = df[(df.status == "ok") & ~df.dataset.isin(CHANCE)].copy()
     return df.astype({"depth_max": int, "n_formulas": int})
 
@@ -117,7 +118,7 @@ def plot_depth_budget(df: pd.DataFrame):
     handles, labels = axes[0].get_legend_handles_labels()
     handles.append(Patch(facecolor=INK_2, alpha=0.2, linewidth=0))
     labels.append(r"$\pm 1$ s.e. over runs")
-    axes[0].legend(handles, labels, loc="lower right")
+    axes[0].legend(handles, labels, loc="upper left")
     return fig
 
 
@@ -194,7 +195,8 @@ def plot_until_paired(df: pd.DataFrame, depth: int, n_formulas: int):
 
 
 def load_classifier_rows(clf_dir: Path) -> pd.DataFrame:
-    df = pd.concat([pd.read_csv(f) for f in sorted(clf_dir.glob("*.csv"))], ignore_index=True)
+    df = pd.concat([pd.read_csv(f) for f in sorted(clf_dir.glob("*.csv")) if f.stat().st_size > 0],
+                   ignore_index=True)  # empty: a task still running
     return df[(df.status == "ok") & ~df.dataset.isin(CHANCE)].copy()
 
 

@@ -22,7 +22,7 @@
 #
 # Stage 1 (depth x M, no Until) uses the defaults below. Stage 2 (Until vs no Until at the
 # best depth d* and number of formulae M* of stage 1) overrides them, e.g.
-#   DEPTHS="2" N_FORMULAS="10000" UNTIL_WEIGHTS="0 1" \
+#   EXCLUDE="EigenWorms" DEPTHS="2" N_FORMULAS="10000" UNTIL_WEIGHTS="0 1" \
 #       OUT_DIR=/share/ai-lab/adsiega/STLRocket/results/ablation/until bash scripts/run_ablation.sh
 
 # ============================== configuration ==============================
@@ -38,6 +38,16 @@ DATASETS=(
     ArticularyWordRecognition BasicMotions DuckDuckGeese EigenWorms Epilepsy
     EthanolConcentration FaceDetection Heartbeat PenDigits RacketSports
 )
+# Optional: datasets to leave out, e.g. EXCLUDE="EigenWorms" for the Until ablation (stage 2),
+# where Until's (batch, 1, T, T) tensors do not fit in memory at T = 17984.
+if [[ -n "$EXCLUDE" ]]; then
+    read -r -a _EXCLUDE <<< "$EXCLUDE"
+    _KEEP=()
+    for ds in "${DATASETS[@]}"; do
+        [[ " ${_EXCLUDE[*]} " == *" $ds "* ]] || _KEEP+=("$ds")
+    done
+    DATASETS=("${_KEEP[@]}")
+fi
 
 # Swept across array tasks
 read -r -a DEPTHS <<< "${DEPTHS:-1 2 3}"
