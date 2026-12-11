@@ -18,6 +18,9 @@
 #   ADD=piaxp bash scripts/run_instance_comparison.sh    # add a method to complete runs
 #   PIAXP_SWEEP=1 bash scripts/run_instance_comparison.sh  # ours and PIAXp at each of PIAXP_DELTAS,
 #                                         # into results/piaxp_sweep (scripts/analyze_piaxp_sweep.py)
+#   PR_SWEEP=1 bash scripts/run_instance_comparison.sh     # ours over alpha, PIAXp over delta, Anchors
+#                                         # over tau, test series only, into results/pr_sweep
+#                                         # (scripts/plot_pr_sweep.py)
 #
 # Each array task runs one (dataset, run); results go to OUT_DIR/<dataset>_run<r>.*.
 # A run whose .done.json exists is skipped, so resubmitting the array only redoes
@@ -77,6 +80,19 @@ ANCHOR_TIMEOUT=300         # seconds per series
 LORE_TIMEOUT=600
 MAX_TIMEOUTS=8
 ANCHOR_MEM_GB=24
+SPLITS="train test"        # splits whose series are explained
+
+# Precision-coverage sweep (scripts/plot_pr_sweep.py): ours over alpha, PIAXp over delta and
+# Anchors over tau (same grid as delta), on the same models and test series; Anchors' delta and
+# epsilon stay at the library defaults. Only test series: no global explanations.
+if [[ -n "$PR_SWEEP" ]]; then
+    OUT_DIR="${PROJECT_DIR}/results/pr_sweep"
+    CONFIDENCE="0.5 0.7 0.8 0.9 0.95 0.99 0.999"
+    PIAXP_DELTAS="0.5 0.6 0.7 0.8 0.85 0.9 0.95"
+    ANCHOR_THRESHOLD="$PIAXP_DELTAS"
+    SKIP="axp iaxp lore lux tree ripper"
+    SPLITS="test"
+fi
 
 MAX_ARRAY_SIZE=1001   # cluster's MaxArraySize: task ids must be < this
 # ===========================================================================
@@ -92,10 +108,10 @@ task_command() {  # $1 = task id -> prints the python command
     echo python -u scripts/run_instance_comparison.py \
         --datasets "$dataset" --runs "$run" --depth "$DEPTH" --n_formulas "$N_FORMULAS" \
         --cv "$CV" --cut_point "$CUT_POINT" --base_seed "$BASE_SEED" --device cpu \
-        --n_max "$N_MAX" --confidence "$CONFIDENCE" --min_new_share "$MIN_NEW_SHARE" \
-        --anchor_threshold "$ANCHOR_THRESHOLD" --anchor_timeout "$ANCHOR_TIMEOUT" \
+        --n_max "$N_MAX" --confidence $CONFIDENCE --min_new_share "$MIN_NEW_SHARE" \
+        --anchor_threshold $ANCHOR_THRESHOLD --anchor_timeout "$ANCHOR_TIMEOUT" \
         --lore_timeout "$LORE_TIMEOUT" --max_timeouts "$MAX_TIMEOUTS" --anchor_mem_gb "$ANCHOR_MEM_GB" \
-        --max_explained "$MAX_EXPLAINED" --piaxp_delta $PIAXP_DELTAS \
+        --max_explained "$MAX_EXPLAINED" --piaxp_delta $PIAXP_DELTAS --splits $SPLITS \
         $([[ -n "$SKIP" ]] && echo --skip $SKIP) \
         $([[ -n "$ADD" ]] && echo --add $ADD) \
         --out_dir "$OUT_DIR"
@@ -113,7 +129,7 @@ if [[ -z "$SLURM_ARRAY_TASK_ID" ]]; then
     fi
     mkdir -p logs/slurm "$OUT_DIR"
     # The task list depends on ONLY and RUNS: pass them to the tasks.
-    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",ADD="$ADD",PIAXP_SWEEP="$PIAXP_SWEEP" --array=0-$(( N_TASKS - 1 )) "$0"
+    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",ADD="$ADD",PIAXP_SWEEP="$PIAXP_SWEEP",PR_SWEEP="$PR_SWEEP" --array=0-$(( N_TASKS - 1 )) "$0"
     exit $?
 fi
 

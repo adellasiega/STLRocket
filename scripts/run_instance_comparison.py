@@ -28,6 +28,10 @@ Instance explanations (one per explained series):
   anchors   Anchors (Ribeiro et al. 2018; package anchor-exp, AnchorTabularExplainer with its
              default quartile discretizer), at most --n_max predicates and threshold
              --anchor_threshold on its estimated precision
+Parameter sweeps: several values of --confidence (ours' alpha), --piaxp_delta or --anchor_threshold
+(Anchors' tau) give one method per value, stlrocket@<alpha>, piaxp@<delta>, anchors@<tau>, on the
+same model and explained series (scripts/plot_pr_sweep.py). --splits test explains only the test
+series (no global explanations).
 Global explanations, per class predicted on train:
   <instance method>  the greedy cover (instance_rules.select_disjuncts, --min_new_share) of the
                      method's explanations of the train series, made distinct by covered set
@@ -460,15 +464,29 @@ def surrogate_scores(sur: dict, pred_tr: np.ndarray, pred_te: np.ndarray) -> lis
     return out
 
 
+def sweep_methods(base: str, values: list[float]) -> dict:
+    """Method name -> parameter value: base for a single value, else "<base>@<value>" for each
+    (ours over --confidence, PIAXp over --piaxp_delta, Anchors over --anchor_threshold)."""
+    return {base: values[0]} if len(values) == 1 else {f"{base}@{v:g}": v for v in values}
+
+
 def piaxp_methods(deltas: list[float]) -> dict:
     """Method name -> delta: "piaxp" for a single delta, else "piaxp@<delta>" for each."""
-    return {"piaxp": deltas[0]} if len(deltas) == 1 else {f"piaxp@{d:g}": d for d in deltas}
+    return sweep_methods("piaxp", deltas)
+
+
+def family(method: str) -> str:
+    """The method a swept variant belongs to: "anchors@0.9" -> "anchors"."""
+    return method.split("@")[0]
 
 
 def run(args, dataset: str, run_id: int) -> None:
     piaxp = piaxp_methods(args.piaxp_delta)
+    ours = sweep_methods("stlrocket", args.confidence)
+    anch = sweep_methods("anchors", args.anchor_threshold)
+    swept = {"stlrocket": ours, "piaxp": piaxp, "anchors": anch}
     def expand(ms):
-        return [n for m in ms for n in (piaxp if m == "piaxp" else [m])]
+        return [n for m in ms for n in swept.get(m, [m])]
     out_dir = Path(args.out_dir)
     prefix = out_dir / f"{dataset}_run{run_id}"
     done_path = Path(f"{prefix}.done.json")
@@ -504,8 +522,8 @@ def run(args, dataset: str, run_id: int) -> None:
         cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
         device=args.device,
     )
-    rcfg = ir.RuleConfig(n_max=args.n_max, confidence=args.confidence, min_new_share=args.min_new_share)
-    acfg = {"threshold": args.anchor_threshold, "delta": args.anchor_delta, "tau": args.anchor_tau,
+    rcfg = ir.RuleConfig(n_max=args.n_max, confidence=args.confidence[0], min_new_share=args.min_new_share)
+    acfg = {"threshold": args.anchor_threshold[0], "delta": args.anchor_delta, "tau": args.anchor_tau,
             "batch_size": args.anchor_batch_size, "beam_size": args.anchor_beam_size, "n_max": args.n_max,
             "timeout": args.anchor_timeout}
     lcfg = {"timeout": args.lore_timeout}
@@ -539,7 +557,10 @@ def run(args, dataset: str, run_id: int) -> None:
 
     rng = np.random.default_rng(seed)
     explained = {s: rng.permutation(len(F[s]))[:args.max_explained] for s in SPLITS}
-    anchors = Anchors(F_tr, W, S, classes, acfg) if "anchors" in methods else None
+    # one Anchors explainer per threshold; they share the discretizer (fitted on F_tr), hence D
+    anchors_ex = {name: Anchors(F_tr, W, S, classes, {**acfg, "threshold": tau})
+                  for name, tau in anch.items() if name in methods}
+    anchors = next(iter(anchors_ex.values()), None)
     lore = Lore(F_tr, W, S, pred["train"], lcfg) if "lore" in methods else None
     lux = Lux(F_tr, W, S, pred["train"], xcfg) if "lux" in methods else None
     D = {s: anchors.bins(F[s]) for s in SPLITS} if anchors else None
@@ -547,22 +568,25 @@ def run(args, dataset: str, run_id: int) -> None:
     sampler = MarginalSampler(F_tr, W, args.piaxp_samples) if set(piaxp) & set(methods) else None
     prev_att = {}                                    # append: series each sampled method attempted
     if append:
-        for r in prev_inst[prev_inst.method.isin(SAMPLED)].itertuples():
+        for r in prev_inst[prev_inst.method.map(family).isin(SAMPLED)].itertuples():
             prev_att.setdefault((r.split, int(r.i)), {})[r.method] = r.status in ("ok", "timeout")
 
     rows, rules = [], {m: [] for m in methods}
     times = {}
-    for own in SPLITS:
+    for own in args.splits:
         idx = explained[own]
         res = {}
         seeds = [seed * 1_000_003 + int(i) + (0 if own == "train" else 500_009) for i in idx]
-        if "stlrocket" in methods:
+        for name, alpha in ours.items():
+            if name not in methods:
+                continue
             # STLRocket: batched (and possibly parallel), time per series is the mean
             t = time.perf_counter()
-            ours = ir.explain_instances(F[own][idx], W, F_tr, pred["train"], rcfg, n_jobs=args.n_jobs,
-                                        exclude=list(idx) if own == "train" else None)
+            out = ir.explain_instances(F[own][idx], W, F_tr, pred["train"],
+                                       dataclasses.replace(rcfg, confidence=alpha), n_jobs=args.n_jobs,
+                                       exclude=list(idx) if own == "train" else None)
             t_ours = (time.perf_counter() - t) / len(idx)
-            res["stlrocket"] = [("ok" if r["literals"] else "not_found", r, t_ours) for r in ours]
+            res[name] = [("ok" if r["literals"] else "not_found", r, t_ours) for r in out]
         for name, delta in piaxp.items():
             if name not in methods:
                 continue
@@ -578,10 +602,10 @@ def run(args, dataset: str, run_id: int) -> None:
                     t = time.perf_counter()
                     r = fn(F[own][i], W, lo, hi)
                     res[name].append(("ok" if r["sufficient"] else "not_found", r, time.perf_counter() - t))
-        for name, explainer in (("lore", lore), ("lux", lux), ("anchors", anchors)):
+        for name, explainer in (("lore", lore), ("lux", lux), *anchors_ex.items()):
             if explainer is not None:
                 # Anchors' samples take batch_size * 10^4 * |S| bytes per process
-                n_jobs = args.n_jobs if name != "anchors" else max(1, min(args.n_jobs, int(
+                n_jobs = args.n_jobs if family(name) != "anchors" else max(1, min(args.n_jobs, int(
                     args.anchor_mem_gb * 1e9 / (args.anchor_batch_size * 1e4 * len(S)))))
                 t = time.perf_counter()
                 n = len(idx) if args.sampled_max_explained is None else min(len(idx), args.sampled_max_explained)
@@ -592,7 +616,7 @@ def run(args, dataset: str, run_id: int) -> None:
 
         for p, i in enumerate(idx):
             attempted = (prev_att.get((own, int(i)), {}) if append
-                         else {m: res[m][p][0] in ("ok", "timeout") for m in SAMPLED if m in res})
+                         else {m: res[m][p][0] in ("ok", "timeout") for m in res if family(m) in SAMPLED})
             for method in methods:
                 status, r, secs = res[method][p]
                 if status is None:
@@ -600,7 +624,7 @@ def run(args, dataset: str, run_id: int) -> None:
                 extra, k, literals, bins = {}, int(pred[own][i]), None, None
                 if r is not None:
                     literals = r["literals"]     # scored for the model's class k, whatever the explainer's
-                    if method == "stlrocket":
+                    if family(method) == "stlrocket":
                         extra = {"rule": json.dumps(r["literals"]), "lcb_train": r["lcb"]}
                     elif method in ("axp", "iaxp"):
                         extra = {"rule": json.dumps(r["literals"]), "n_features": len(r["features"])}
@@ -613,14 +637,14 @@ def run(args, dataset: str, run_id: int) -> None:
                     elif method == "lux":
                         extra = {"rule": json.dumps(r["literals"]), "est_precision": r["confidence"],
                                  "n_calls": r["n_calls"], "rule_class": r["k"], "smote_failed": r["smote_failed"]}
-                    else:
+                    else:   # Anchors, at any threshold
                         extra = {"rule": r["rule"], "n_features": r["n_features"], "est_precision": r["est_precision"],
                                  "est_coverage": r["est_coverage"], "n_calls": r["n_calls"]}
                         bins = D
                 if status != "ok":
                     masks = None
                 elif bins is not None:
-                    masks = {s: anchors.mask(literals, bins[s]) for s in SPLITS}
+                    masks = {s: anchors_ex[method].mask(literals, bins[s]) for s in SPLITS}
                 else:   # an empty rule (LORE, LUX, Anchors: a pure neighbourhood) covers every series
                     masks = {s: ir.covered(literals, F[s]) for s in SPLITS}
                 row = {"method": method, "split": own, "i": int(i), "k": int(k), "status": status,
@@ -628,7 +652,7 @@ def run(args, dataset: str, run_id: int) -> None:
                        "time_s": secs, **extra}
                 if masks is not None:
                     # formulae of the rule; Anchors' literals hold positions in S
-                    js = {int(S[l[0]]) if method == "anchors" else l[0] for l in literals}
+                    js = {int(S[l[0]]) if family(method) == "anchors" else l[0] for l in literals}
                     row["beta"] = margin_share(F[own][i], W, sorted(js)) if js else np.nan
                     for s in SPLITS:
                         m = ir.rule_metrics(masks[s], k, pred[s], exclude=int(i) if s == own else None)
@@ -647,11 +671,12 @@ def run(args, dataset: str, run_id: int) -> None:
     # subset "all": from every train series the method explained; "lore", "lux", "anchors": from the
     # train series that method attempted (found or timed out), the same for every method
     sampled_present = set(prev_inst.method) if append else set(methods)
-    subsets = ["all"] + [m for m in SAMPLED if m in sampled_present]
+    subsets = ["all"] + sorted(m for m in sampled_present if family(m) in SAMPLED)
+    # global explanations are built from the explanations of train series: none without them
     glob = [{"method": m, "subset": sub, **g} for m in methods for sub in subsets
             for g in global_scores([r for r in rules[m] if sub == "all" or r["attempted"].get(sub)],
                                    pred["train"], pred["test"], args.min_new_share)
-            if sub == "all" or any(r["attempted"].get(sub) for r in rules[m])]
+            if sub == "all" or any(r["attempted"].get(sub) for r in rules[m])] if "train" in args.splits else []
     for name in SURROGATES:
         if name in args.skip or append:
             continue
@@ -668,7 +693,8 @@ def run(args, dataset: str, run_id: int) -> None:
                       "time_s": times[f"{name}_s"]}
         glob += [{"method": name, "subset": "all", **g} for g in surrogate_scores(sur, pred["train"], pred["test"])]
         log(f"{name}: test fidelity {done[name]['fidelity']['test']:.3f}, {times[f'{name}_s']:.1f} s")
-    glob = pd.DataFrame(glob)
+    glob = pd.DataFrame(glob, columns=None if glob else
+                        ["method", "subset", "k", "n_rules", "length", "precision", "coverage", "f1"])
 
     summary = []
     for m in list(methods) + ([] if append else [s for s in SURROGATES if s not in args.skip]):
@@ -722,10 +748,12 @@ def main():
     p.add_argument("--cut_point", type=float, default=1.0)
     defaults = ir.RuleConfig()
     p.add_argument("--n_max", type=int, default=defaults.n_max, help="max literals (ours) / predicates (Anchors)")
-    p.add_argument("--confidence", type=float, default=defaults.confidence, help="confidence of the Wilson bound")
+    p.add_argument("--confidence", type=float, nargs="+", default=[defaults.confidence],
+                   help="confidence (alpha) of the Wilson bound; several values give the methods stlrocket@<alpha>")
     p.add_argument("--min_new_share", type=float, default=defaults.min_new_share,
                    help="global: share of its class a rule must newly cover to enter the OR")
-    p.add_argument("--anchor_threshold", type=float, default=0.95, help="Anchors: precision threshold")
+    p.add_argument("--anchor_threshold", type=float, nargs="+", default=[0.95],
+                   help="Anchors: precision threshold (tau); several values give the methods anchors@<tau>")
     p.add_argument("--anchor_delta", type=float, default=0.1)
     p.add_argument("--anchor_tau", type=float, default=0.15)
     p.add_argument("--anchor_batch_size", type=int, default=100)
@@ -747,6 +775,8 @@ def main():
     p.add_argument("--add", nargs="*", default=[], choices=list(METHODS),
                    help="extend complete runs with these methods only (see the docstring)")
     p.add_argument("--max_explained", type=int, default=None, help="series explained per split (default: all)")
+    p.add_argument("--splits", nargs="+", choices=SPLITS, default=list(SPLITS),
+                   help="splits whose series are explained; without train no global explanation is built")
     p.add_argument("--sampled_max_explained", type=int, default=None,
                    help="LORE, LUX, Anchors: the first series of those explained per split (default: all)")
     p.add_argument("--skip", nargs="*", default=[], choices=list(METHODS[1:]) + list(SURROGATES),
