@@ -50,13 +50,15 @@ if [[ -n "$EXCLUDE" ]]; then
 fi
 
 # Swept across array tasks
-read -r -a DEPTHS <<< "${DEPTHS:-1 2 3}"
-read -r -a UNTIL_WEIGHTS <<< "${UNTIL_WEIGHTS:-0}"
+# (arrays under other names: bash does not export arrays, so reusing the names DEPTHS, ... would
+# drop the overrides from the environment sbatch passes to the array tasks)
+read -r -a DEPTH_LIST <<< "${DEPTHS:-1 2 3}"
+read -r -a UNTIL_LIST <<< "${UNTIL_WEIGHTS:-0}"
 N_RUNS=10
 RUNS_PER_TASK=2   # runs done sequentially in one task; raise it if the array exceeds the limit
 
 # Swept inside each task (cheap: no extra feature builds)
-read -r -a N_FORMULAS <<< "${N_FORMULAS:-100 300 1000 3000 10000 30000}"
+read -r -a M_LIST <<< "${N_FORMULAS:-100 300 1000 3000 10000 30000}"
 
 # Fixed
 FIT_INTERCEPT=false
@@ -69,21 +71,21 @@ MAX_ARRAY_SIZE=1001   # cluster's MaxArraySize: task ids must be < this
 # ===========================================================================
 
 N_D=${#DATASETS[@]}
-N_U=${#UNTIL_WEIGHTS[@]}
+N_U=${#UNTIL_LIST[@]}
 N_GROUPS=$(( (N_RUNS + RUNS_PER_TASK - 1) / RUNS_PER_TASK ))
-N_TASKS=$(( N_D * N_GROUPS * N_U * ${#DEPTHS[@]} ))
+N_TASKS=$(( N_D * N_GROUPS * N_U * ${#DEPTH_LIST[@]} ))
 
 task_command() {  # $1 = task id -> prints the python command
     local id=$1
     local dataset=${DATASETS[$(( id % N_D ))]}
     local group=$((               (id / N_D) % N_GROUPS ))
-    local until=${UNTIL_WEIGHTS[$(( (id / (N_D * N_GROUPS)) % N_U ))]}
-    local depth=${DEPTHS[$((        id / (N_D * N_GROUPS * N_U) ))]}
+    local until=${UNTIL_LIST[$(( (id / (N_D * N_GROUPS)) % N_U ))]}
+    local depth=${DEPTH_LIST[$((        id / (N_D * N_GROUPS * N_U) ))]}
     local first=$(( group * RUNS_PER_TASK ))
     local last=$(( first + RUNS_PER_TASK - 1 < N_RUNS - 1 ? first + RUNS_PER_TASK - 1 : N_RUNS - 1 ))
     echo python -u scripts/run_ablation.py \
         --datasets "$dataset" --runs $(seq "$first" "$last") --depths "$depth" --until_weights "$until" \
-        --n_formulas "${N_FORMULAS[@]}" --fit_intercept "$FIT_INTERCEPT" \
+        --n_formulas "${M_LIST[@]}" --fit_intercept "$FIT_INTERCEPT" \
         --val_ratio "$VAL_RATIO" --cv "$CV" --cut_point "$CUT_POINT" \
         --base_seed "$BASE_SEED" --device cpu \
         --output "${OUT_DIR}/${dataset}_d${depth}_u${until}_r${first}-${last}.csv"
