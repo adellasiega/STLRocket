@@ -14,7 +14,7 @@
 #            with DRCIF_SBATCH. Fails on PenDigits (aeon rejects near-constant length-3 intervals of
 #            its derived series), so it is missing there
 #   dtw      1-NN DTW_D, full window, O(N_tr N_te T^2 V): slowest on EigenWorms and MotorImagery;
-#            2-day limit, 16 CPUs and 64G (aeon keeps a T x T cost matrix per worker, ~2.6 GB on
+#            2-day limit, 8 CPUs (QOS cap) and 64G (aeon keeps a T x T cost matrix per worker, ~2.6 GB on
 #            EigenWorms); extra options with DTW_SBATCH
 # ROGE has its own submit script, with per-dataset resources: scripts/run_roge_comparison.sh
 # Results are per (dataset, resample, method) and complete methods are skipped, so
@@ -53,6 +53,6 @@ if [[ "$PART" == "all" || "$PART" == "drcif" ]]; then
         bash "$HERE/run_comparison.sh" || exit $?
 fi
 if [[ "$PART" == "all" || "$PART" == "dtw" ]]; then
-    METHODS="dtw_d" SBATCH_EXTRA="--job-name=stl_dtw --time=2-00:00:00 --cpus-per-task=16 --mem=64G ${DTW_SBATCH:-}" \
+    METHODS="dtw_d" SBATCH_EXTRA="--job-name=stl_dtw --time=2-00:00:00 --cpus-per-task=8 --mem=64G ${DTW_SBATCH:-}" \
         bash "$HERE/run_comparison.sh" || exit $?
 fi
