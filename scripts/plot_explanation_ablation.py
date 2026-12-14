@@ -17,9 +17,6 @@ second. Writes, as PDF and PNG:
                                 constructions (gxi, --confidence), joined per dataset
   expl_ablation_global_rules    rules per class of the global explanation and its F1 against the
                                 number of fit series per class (gxi, --confidence)
-  expl_ablation_simplification  (a) STL formula size before and after simplify_rule by rule length,
-                                (b) per dataset, share of rules that are smaller and share whose
-                                satisfied validation series change
 """
 from __future__ import annotations
 
@@ -60,11 +57,6 @@ def load_variants(res_dir: Path) -> pd.DataFrame:
     df["time"] = df.time_fit_s + df.time_val_s
     df["fit_per_class"] = df.n_fit / df.n_classes
     return df
-
-
-def load_simplification(res_dir: Path) -> pd.DataFrame:
-    frames = [pd.read_csv(f) for f in sorted(res_dir.glob("*.simplification.csv"))]
-    return pd.concat([f for f in frames if len(f)], ignore_index=True)
 
 
 def per_dataset(df: pd.DataFrame, by: list[str], cols: list[str]) -> pd.DataFrame:
@@ -163,43 +155,6 @@ def plot_global_rules(df: pd.DataFrame, confidence: float):
     return fig
 
 
-def plot_simplification(simp: pd.DataFrame):
-    fig, axes = plt.subplots(1, 2, figsize=(9.0, 0.17 * simp.dataset.nunique() + 1.2),
-                             gridspec_kw={"width_ratios": [1, 1.4]}, constrained_layout=True)
-    ax = axes[0]
-    t = simp.groupby("n_literals")[["size_raw", "size_pruned"]].agg(["mean", "sem"])
-    x = t.index.to_numpy()
-    for col, label, color, dx in (("size_raw", "before", "#2a78d6", -0.15), ("size_pruned", "after", "#eb6834", 0.15)):
-        ax.bar(x + dx, t[col]["mean"], width=0.28, yerr=t[col]["sem"], color=color, label=label, capsize=2,
-               edgecolor="white", linewidth=1.0)
-    for xi, (a, b) in zip(x, zip(t["size_raw"]["mean"], t["size_pruned"]["mean"])):
-        ax.annotate(f"$-{100 * (1 - b / a):.0f}\\%$", (xi, a), xytext=(0, 4), textcoords="offset points",
-                    ha="center", fontsize=8, color=INK_2)
-    ax.set_xticks(x, [str(i) for i in x])
-    ax.set_xlabel("Literals in the rule")
-    ax.set_ylabel("STL formula size (nodes)")
-    ax.set_title(f"(a) size before and after simplification\n{len(simp):,} rules, all idempotent")
-    ax.legend(loc="upper left")
-    style_axis(ax)
-
-    ax = axes[1]
-    g = simp.assign(smaller=simp.size_pruned < simp.size_raw, changed=simp.raw_vs_pruned_val > 0)
-    g = g.groupby("dataset")[["smaller", "changed"]].mean().sort_values("smaller")
-    y = np.arange(len(g))
-    ax.barh(y + 0.2, g.smaller, height=0.38, color="#2a78d6", label="smaller after simplification",
-            edgecolor="white", linewidth=0.8)
-    ax.barh(y - 0.2, g.changed, height=0.38, color="#eb6834",
-            label="satisfied validation series change", edgecolor="white", linewidth=0.8)
-    ax.set_yticks(y, g.index)
-    ax.tick_params(axis="y", length=0)
-    ax.set_xlim(0, 1)
-    ax.set_xlabel("Share of rules")
-    ax.set_title(f"(b) per dataset; on fit series no rule changes ({int(simp.raw_vs_pruned_fit.sum())} series)")
-    ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.06), ncols=2, fontsize=8)
-    style_axis(ax)
-    return fig
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--res_dir", default="results/ablation_old/explanations_v2")
@@ -209,13 +164,12 @@ def main():
     res_dir, out_dir = Path(args.res_dir), Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    df, simp = load_variants(res_dir), load_simplification(res_dir)
+    df = load_variants(res_dir)
     figures = {
         "expl_ablation_variants": plot_variants(df),
         "expl_ablation_paired": plot_paired(df, args.confidence),
         "expl_ablation_tradeoff": plot_tradeoff(df, args.confidence),
         "expl_ablation_global_rules": plot_global_rules(df, args.confidence),
-        "expl_ablation_simplification": plot_simplification(simp),
     }
     for name, fig in figures.items():
         for ext in ("pdf", "png"):

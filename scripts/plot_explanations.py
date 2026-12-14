@@ -15,7 +15,7 @@ Writes, as PDF and PNG:
                              to the dataset names;
                              (c) mean precision of the instance rules vs mean F1 (over classes)
                              of the global explanations on the split;
-                             (d) size (nodes of the simplified STL formula) of an instance rule
+                             (d) size (nodes of the STL formula) of an instance rule
                              and of a class's global explanation (all its rules), averaged over
                              series and classes respectively
   precision_vs_accuracy      instance-rule test precision against model accuracy, one point
@@ -63,7 +63,7 @@ def load(res_dir: str) -> pd.DataFrame:
         s = json.loads(p.read_text())
         r = flatten(s, p.parent)
         gm = pd.read_csv(p.parent / "global_metrics.csv")
-        r["g_size"] = gm[(gm.version == "simplified") & (gm.evaluated_on == "train")]["size"].mean()
+        r["g_size"] = gm[gm.evaluated_on == "train"]["size"].mean()
         tr = s["rules_train"]
         r.update(bacc_train=s["balanced_accuracy"]["train"], prec_train=mean_precision(p.parent, "train", "train"),
                  cov_train=tr["mean_coverage_train"], size_train=tr["mean_size"],
@@ -71,7 +71,7 @@ def load(res_dir: str) -> pd.DataFrame:
                  g_cov_train=s["global"]["train"]["macro_coverage"], size_test=r["size"])
         for sp in ("train", "test"):
             # F1 of each class's global explanation on sp (0 when nothing satisfies it), mean over classes
-            g = gm[(gm.version == "simplified") & (gm.evaluated_on == sp)]
+            g = gm[gm.evaluated_on == sp]
             P, R = g.precision.fillna(0), g.coverage
             r[f"g_f1_{sp}"] = (2 * P * R / (P + R)).fillna(0).mean()
         runs.append(r)

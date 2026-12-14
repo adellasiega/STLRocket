@@ -3,7 +3,7 @@
 One row per dataset, mean over its runs with a non-empty model (a run counts if its
 summary.json exists), and a last row with the mean over datasets:
   Nonzero        nonzero entries of the weight matrix W (classes x selected formulae)
-  instance rules of the test series, scored as their simplified STL formula on test,
+  instance rules of the test series, scored as their STL formula on test,
   w.r.t. the classifier's predictions:
     Prec.        mean precision over the rules (rules_test.csv, prec_test; a rule that no
                  other test series satisfies has undefined precision and is left out)
@@ -12,8 +12,8 @@ summary.json exists), and a last row with the mean over datasets:
                  top logit, whose beta is undefined, left out)
     beta         median share beta over the same rules (the mean is dominated by the few
                  series whose margin is near 0, e.g. LSST -6.6, FaceDetection 8.0)
-    Nodes        mean node count of the simplified formula (mean_size)
-  global explanations (simplified), on test, w.r.t. the classifier's predictions, averaged
+    Nodes        mean node count of the STL formula (mean_size)
+  global explanations, on test, w.r.t. the classifier's predictions, averaged
   over the classes predicted on train:
     Prec.        precision of the class's disjunction (classes satisfied by no test series
                  left out, as in summary.json)
@@ -41,7 +41,7 @@ def run_row(run: Path) -> dict:
     rules = pd.read_csv(run / "rules_test.csv", usecols=["n_literals", "share", "prec_test"])
     beta = rules.loc[rules.n_literals > 0, "share"].dropna()
     g = pd.read_csv(run / "global_metrics.csv")
-    g = g[(g.version == "simplified") & (g.evaluated_on == "test")]
+    g = g[g.evaluated_on == "test"]
     p, c = g.precision.fillna(0.0), g.coverage
     f1 = np.where(g.tp > 0, 2 * p * c / (p + c).where(p + c > 0, 1.0), 0.0)
     return {"dataset": s["dataset"], "nonzero": int((W != 0).sum()),

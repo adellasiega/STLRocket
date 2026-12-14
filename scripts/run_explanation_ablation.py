@@ -8,7 +8,7 @@ The formula bank and the lasso are built once per run on the fit part, as in the
 
     python scripts/run_explanation_ablation.py --datasets ERing --runs 0 1
 
-Part A, variants: every combination of
+Variants: every combination of
   construction  how a rule is built (rule_variants.VariantConfig.construction): beam (beam
                 search over formulae and cuts), ordered_prefix, ordered_scan and ordered_nocut
                 (formulae in the order of their attribution, see experiment_lib/rule_variants.py)
@@ -20,19 +20,12 @@ series. Rules are scored in feature space (instance_rules.covered), which is equ
 evaluating their STL formula, w.r.t. the classes predicted by the model. Faithfulness to the
 model is measured on the explained series itself (faithfulness).
 
-Part B, simplification: for the distinct rules of the reference variant (REFERENCE), the
-STL formula is built and simplified (instance_rules.simplify_rule) on the fit series, and the
-series satisfying it are compared before and after, on fit and on validation.
-
 Written to OUT_DIR, one set of files per dataset and run (prefix <dataset>_run<r>):
   .variants.csv        one row per variant: rule length, precision lower bound, precision and
                        coverage of the instance rules on fit and validation, their
                        faithfulness, precision, coverage and F1 of the global explanations, times
   .instances.csv.gz    one row per (variant, explained series): its rule as literals
                        (formula index, direction, cut) and its counts on fit and validation
-  .simplification.csv  one row per rule of part B: series whose satisfaction differs between
-                       feature space and STL, and between the raw and the simplified formula;
-                       formula sizes; counts on fit and validation before and after
   .done.json           settings and status; written last, so it marks the run as complete
 
 Runs whose .done.json exists are skipped, so a resubmitted job only redoes unfinished runs.
@@ -59,14 +52,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_ablation import load_train, split_ok
 from stlrocket.config import ExperimentConfig
 from stlrocket.data import standardize_series
-from stlrocket.features import build_formula_bank, eval_robustness
+from stlrocket.features import build_formula_bank
 from stlrocket.classifier import train_classifier
-from stlrocket.formula_sampler import F0
 from stlrocket import instance_rules as ir
 from experiment_lib import rule_variants as rv
 
 SPLITS = ("fit", "val")
-REFERENCE = ("ordered_scan", "gxi", 0.95)   # variant whose rules are simplified in part B (else the first one run)
 
 
 def log(msg: str) -> None:
@@ -164,34 +155,6 @@ def variant_summary(df: pd.DataFrame) -> dict:
     return out
 
 
-def simplification_rows(rules: list[dict], formulas: list, sigma: np.ndarray, X: dict, F: dict,
-                        pred: dict) -> list[dict]:
-    """Part B. Masks are the series with positive robustness; every count is the number of
-    series whose mask differs between two versions of the same rule: raw (to_stl) and
-    pruned (simplify_rule)."""
-    rows = []
-    for r in rules:
-        t = time.perf_counter()
-        raw = ir.to_stl(r["literals"], formulas, sigma)
-        pruned = ir.simplify_rule(raw, X["fit"])
-        elapsed = time.perf_counter() - t
-        row = {"k": r["k"], "n_literals": len(r["literals"]), "literals": json.dumps(r["literals"]),
-               "size_raw": F0.formula_size(raw), "size_pruned": F0.formula_size(pruned),
-               "time_s": elapsed,
-               "idempotent": str(ir.simplify_rule(pruned, X["fit"])) == str(pruned)}
-        for s in SPLITS:
-            feat = ir.covered(r["literals"], F[s])
-            masks = {v: eval_robustness(phi, X[s]) > 0 for v, phi in (("raw", raw), ("pruned", pruned))}
-            row.update({f"n_{s}": len(feat), f"feat_vs_raw_{s}": int((feat != masks["raw"]).sum()),
-                        f"raw_vs_pruned_{s}": int((masks["raw"] != masks["pruned"]).sum())})
-            for v in masks:
-                m = ir.rule_metrics(masks[v], r["k"], pred[s])
-                row.update({f"support_{v}_{s}": m["support"], f"tp_{v}_{s}": m["tp"]})
-        row.update({"rule_raw": str(raw), "rule_pruned": str(pruned)})
-        rows.append(row)
-    return rows
-
-
 def run(args, dataset: str, run_id: int) -> None:
     out_dir = Path(args.out_dir)
     stem = f"{dataset}_run{run_id}"
@@ -243,8 +206,7 @@ def run(args, dataset: str, run_id: int) -> None:
     explained = {s: np.sort(rng.choice(len(F[s]), args.max_explained, replace=False))
                  if len(F[s]) > args.max_explained else np.arange(len(F[s])) for s in SPLITS}
 
-    # Part A
-    variant_rows, instance_frames, reference_rules = [], [], []
+    variant_rows, instance_frames = [], []
     for construction, candidates, confidence in itertools.product(args.constructions, args.candidates, args.confidences):
         rcfg = rv.VariantConfig(n_max=args.n_max, beam_width=args.beam_width, confidence=confidence,
                              min_new_share=args.min_new_share, candidates=candidates, construction=construction)
@@ -263,8 +225,6 @@ def run(args, dataset: str, run_id: int) -> None:
         instance_frames.append(df)
         variant_rows.append({**base, **variant, **variant_summary(df),
                              **global_summary(rules["fit"], F, pred, len(index), rcfg), **times})
-        if tuple(variant.values()) == REFERENCE or not reference_rules:
-            reference_rules = rules["fit"] + rules["val"]
         v = variant_rows[-1]
         log(f"  {construction:14s} {candidates:5s} {confidence:.2f}: val rules precision {v['val_prec_val']:.3f}, "
             f"coverage {v['val_coverage_val']:.3f}, length {v['val_length']:.2f}, attribution share "
@@ -276,20 +236,6 @@ def run(args, dataset: str, run_id: int) -> None:
     inst.insert(0, "dataset", dataset)
     inst.to_csv(out_dir / f"{stem}.instances.csv.gz", index=False)
 
-    # Part B: distinct rules of the reference variant
-    distinct = list({json.dumps(r["literals"]): r for r in reference_rules if r["literals"]}.values())
-    if len(distinct) > args.max_simplified:
-        distinct = [distinct[i] for i in np.sort(rng.choice(len(distinct), args.max_simplified, replace=False))]
-    t = time.perf_counter()
-    simp = pd.DataFrame(simplification_rows(distinct, formulas, sigma, X, F, pred))
-    simp.insert(0, "run", run_id)
-    simp.insert(0, "dataset", dataset)
-    simp.to_csv(out_dir / f"{stem}.simplification.csv", index=False)
-    if len(simp):
-        log(f"  simplification of {len(simp)} rules ({time.perf_counter() - t:.0f} s): size "
-            f"{simp.size_raw.mean():.1f} -> {simp.size_pruned.mean():.1f}; series changing satisfaction on fit "
-            f"{int(simp.raw_vs_pruned_fit.sum())}, on val {int(simp.raw_vs_pruned_val.sum())}; feature space vs "
-            f"STL on fit {int(simp.feat_vs_raw_fit.sum())}, on val {int(simp.feat_vs_raw_val.sum())}")
     done.write_text(json.dumps({**info, "status": "ok", **base}, indent=1))
 
 
@@ -313,7 +259,6 @@ def main():
                    help="global: share of its class a rule must newly cover to enter the OR")
     p.add_argument("--max_explained", type=int, default=1000,
                    help="series explained per split; larger splits are subsampled (same series for every variant)")
-    p.add_argument("--max_simplified", type=int, default=300, help="rules simplified in part B")
     p.add_argument("--base_seed", type=int, default=0)
     p.add_argument("--device", default="cpu")
     p.add_argument("--n_jobs", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)),

@@ -16,10 +16,9 @@ k. Among the consistent rules satisfied by at least one train series, the search
 lower confidence bound of the precision TP / support (wilson_lower), which favours rules
 that are both precise and supported by many series.
 
-The STL formula of a rule (rule_formula) is simplified without changing the train series
-that satisfy it (simplify_rule). A global explanation of class k (global_explanations) is
-an OR of few, general instance rules of the train series predicted as k
-(select_disjuncts), each simplified the same way.
+The STL formula of a rule is the conjunction of its literals (to_stl), with no further
+simplification. A global explanation of class k (global_explanations) is an OR of few,
+general instance rules of the train series predicted as k (select_disjuncts).
 """
 from __future__ import annotations
 
@@ -31,11 +30,10 @@ from functools import lru_cache, reduce
 from statistics import NormalDist
 
 import numpy as np
-from torcheck.stl import And, Atom, Not
+from torcheck.stl import And, Not
 
-from .features import _children, shift_atom_thresholds
+from .features import shift_atom_thresholds
 from .formula_sampler import F0
-from .simplification import simplify_data_aware
 
 
 @dataclass
@@ -279,23 +277,6 @@ def to_stl(literals: list, formulas: list, sigma: np.ndarray):
     return reduce(And, parts)
 
 
-def simplify_rule(phi, X_tr: np.ndarray):
-    """Data-aware simplification of a rule's STL formula, exact on the train series X_tr:
-    an and/or is replaced by a child and a double negation removed, each only if the train
-    series satisfying the formula stay exactly the same. A branch can be dead for one rule
-    but not for another, because the cut decides which branch matters. On new series the
-    simplified formula can differ slightly. Thresholds are left as they are: formulae
-    print them rounded (torcheck), which does not change what is evaluated."""
-    return simplify_data_aware(phi, X_tr, agreement=1.0)
-
-
-def rule_formula(literals: list, formulas: list, sigma: np.ndarray, X_tr: np.ndarray, simplify: bool = True):
-    """STL formula of an instance rule (to_stl), simplified (simplify_rule) unless simplify
-    is False. None for the empty rule."""
-    phi = to_stl(literals, formulas, sigma)
-    return simplify_rule(phi, X_tr) if simplify and phi is not None else phi
-
-
 def global_rules(train_rules: list[dict], X_tr_feats: np.ndarray, ref_labels: np.ndarray,
                  cfg: RuleConfig, size=len) -> dict[int, list]:
     """Rules of the global explanation per class, in feature space: the distinct
@@ -353,36 +334,15 @@ def select_disjuncts(rules: list, X_tr_feats: np.ndarray | None, pos: np.ndarray
     return [rules[i] for i in chosen]
 
 
-def global_explanations(train_rules: list[dict], X_tr_feats: np.ndarray, X_tr: np.ndarray,
-                        ref_labels: np.ndarray, formulas: list, sigma: np.ndarray,
-                        cfg: RuleConfig, simplify: bool = True) -> dict[int, list]:
-    """Global explanation per class: {k: [STL formula, ...]}, the OR of the listed rules.
+def global_explanations(train_rules: list[dict], X_tr_feats: np.ndarray, ref_labels: np.ndarray,
+                        formulas: list, sigma: np.ndarray, cfg: RuleConfig) -> dict[int, list]:
+    """Global explanation per class: {k: [STL formula, ...]}, the OR of the listed rules
+    (global_rules), each as its STL formula (to_stl). Ties in global_rules are broken by the
+    node count (F0.formula_size) of that formula. The rules of a class cover different sets
+    of train series, so their formulae are all different."""
+    def size(lits):
+        return F0.formula_size(to_stl(lits, formulas, sigma))
 
-    Rules come from global_rules, each simplified (simplify_rule) unless simplify is
-    False; rules that become identical (formula_key) are kept once. Ties in global_rules
-    are broken by the node count (F0.formula_size) of the simplified formula, also when
-    simplify is False, so both versions select the same rules."""
-    simplified = {}     # literals -> simplified formula, built only for tied or selected rules
+    return {k: [to_stl(lits, formulas, sigma) for lits in R]
+            for k, R in global_rules(train_rules, X_tr_feats, ref_labels, cfg, size=size).items()}
 
-    def simplified_of(lits):
-        key = tuple(lits)
-        if key not in simplified:
-            simplified[key] = rule_formula(lits, formulas, sigma, X_tr)
-        return simplified[key]
-
-    out = {}
-    for k, R in global_rules(train_rules, X_tr_feats, ref_labels, cfg,
-                             size=lambda lits: F0.formula_size(simplified_of(lits))).items():
-        phis = map(simplified_of, R) if simplify else (to_stl(lits, formulas, sigma) for lits in R)
-        out[k] = list({formula_key(phi): phi for phi in phis}.values())
-    return out
-
-
-def formula_key(phi) -> tuple:
-    """Hashable form of an STL formula, equal only for identical formulae: node types, atom
-    variables, directions and exact thresholds, and time bounds. str() is not enough, since
-    torcheck prints thresholds rounded to 4 decimals."""
-    if isinstance(phi, Atom):
-        return ("Atom", phi.var_index, bool(phi.lte), float(phi.threshold))
-    bounds = tuple(getattr(phi, a, None) for a in ("unbound", "right_unbound", "left_time_bound", "right_time_bound"))
-    return (type(phi).__name__, bounds, *(formula_key(c) for c in _children(phi)))

@@ -7,8 +7,7 @@
 #SBATCH --partition=Main
 
 # Validation-only ablation of the explanation method (scripts/run_explanation_ablation.py)
-# as a SLURM array: rule construction x attribution score x confidence level, and the check
-# of the simplification, on the same model.
+# as a SLURM array: rule construction x attribution score x confidence level, on the same model.
 #
 # Usage, from PROJECT_DIR:
 #   bash scripts/run_explanation_ablation.sh              # submit the whole array
@@ -52,7 +51,6 @@ CONSTRUCTIONS="${CONSTRUCTIONS:-}"
 CANDIDATES="${CANDIDATES:-}"
 CONFIDENCES="${CONFIDENCES:-}"
 MAX_EXPLAINED=1000    # series explained per split (larger splits are subsampled)
-MAX_SIMPLIFIED=300    # rules whose simplification is checked
 BASE_SEED=0
 
 MAX_ARRAY_SIZE=1001   # cluster's MaxArraySize: task ids must be < this
@@ -70,7 +68,7 @@ task_command() {  # $1 = task id -> prints the python command
     echo python -u scripts/run_explanation_ablation.py \
         --datasets "$dataset" --runs $(seq "$first" "$last") \
         --depth "$DEPTH" --n_formulas "$N_FORMULAS" --val_ratio "$VAL_RATIO" --cv "$CV" --cut_point "$CUT_POINT" \
-        --max_explained "$MAX_EXPLAINED" --max_simplified "$MAX_SIMPLIFIED" \
+        --max_explained "$MAX_EXPLAINED" \
         --base_seed "$BASE_SEED" --device cpu --out_dir "$OUT_DIR" \
         ${CONSTRUCTIONS:+--constructions $CONSTRUCTIONS} ${CANDIDATES:+--candidates $CANDIDATES} \
         ${CONFIDENCES:+--confidences $CONFIDENCES}

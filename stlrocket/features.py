@@ -152,7 +152,7 @@ def build_formula_bank(
 
     # F0 seeds random and torch itself; numpy is seeded here for downstream code.
     np.random.seed(seed)
-    # Also the default for later eval_robustness calls (explanations, simplification).
+    # Also the default for later eval_robustness calls (explanations).
     set_device(config.device)
 
     return _build_raw_formula_bank(X_tr, X_te, y_tr, config, seed)

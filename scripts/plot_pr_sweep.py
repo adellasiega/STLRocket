@@ -95,25 +95,80 @@ def draw_pr(ax, p: pd.DataFrame, size_scale: float, annotate: bool):
     style_axis(ax)
 
 
+def at_precision(s: pd.DataFrame, prec: float) -> dict | None:
+    """Coverage and length of a method's curve at precision prec, linear in precision between
+    adjacent parameter values; None if prec lies outside the curve's precision range."""
+    s = s.sort_values("precision")
+    if not s.precision.min() <= prec <= s.precision.max():
+        return None
+    return {"coverage": float(np.interp(prec, s.precision, s.coverage)),
+            "length": float(np.interp(prec, s.precision, s.length))}
+
+
 def plot_mean(p: pd.DataFrame, datasets: list[str]):
+    """Precision against coverage, mean over datasets. Anchors and PIAXp are curves over tau and
+    delta; ours, whose test precision barely moves with alpha, is a segment with an arrow towards
+    increasing alpha. The dashed line is our mean precision over alpha; open markers are the other
+    methods at that precision, so the horizontal gaps are the coverage gained at equal precision.
+    Marker area is proportional to the mean length; numbers next to markers are lengths."""
     m = (p[p.dataset.isin(datasets)].groupby(["family", "param", "method"])
          [["precision", "coverage", "length", "found"]].mean().reset_index())
-    fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), constrained_layout=True)
-    draw_pr(axes[0], m, 25, annotate=True)
-    axes[0].set_xlabel("Test coverage")
-    axes[0].set_ylabel("Test precision")
-    axes[0].set_title("(a) Precision vs coverage (marker area: length)")
-    for fam, (label, sym, color, marker) in METHODS.items():
+    fig, ax = plt.subplots(figsize=(4.8, 3.8), constrained_layout=True)
+    size = 25
+    for fam in ("piaxp", "anchors"):
+        label, sym, color, marker = METHODS[fam]
         s = m[m.family == fam].sort_values("param")
-        if not s.empty:
-            axes[1].plot(s.length, s.coverage, color=color, marker=marker, markeredgecolor=INK,
-                         markeredgewidth=0.4, label=label)
-    axes[1].set_xlabel("Mean length (literals)")
-    axes[1].set_ylabel("Test coverage")
-    axes[1].set_title("(b) Coverage vs length")
-    style_axis(axes[1])
-    axes[1].legend(loc="upper right")
-    fig.suptitle(f"Mean over {len(datasets)} datasets", fontsize=9, color=INK_2)
+        if s.empty:
+            continue
+        ax.plot(s.coverage, s.precision, color=color, linewidth=1.0, zorder=2)
+        ax.scatter(s.coverage, s.precision, s=size * s.length, color=color, marker=marker,
+                   edgecolor=INK, linewidth=0.4, zorder=3,
+                   label=f"{label}, ${sym} \\in [{s.param.min():g}, {s.param.max():g}]$")
+        # low threshold: right of and below its marker; high threshold: PIAXp's (top left) to the
+        # right, Anchors' (next to our segment) to the left and above
+        high = ("left", "center", (9, 0)) if fam == "piaxp" else ("right", "bottom", (-7, 2))
+        for r, (ha, va, xy) in ((s.iloc[0], ("left", "top", (6, -2))), (s.iloc[-1], high)):
+            ax.annotate(f"${sym}={r.param:g}$", (r.coverage, r.precision), xytext=xy,
+                        textcoords="offset points", fontsize=7, color=color, ha=ha, va=va)
+
+    ours = m[m.family == "stlrocket"].sort_values("param")
+    if not ours.empty:
+        label, sym, color, marker = METHODS["stlrocket"]
+        prec = float(ours.precision.mean())
+        ax.axhline(prec, color=INK_2, linewidth=0.6, linestyle="--", zorder=1)
+        first, last = ours.iloc[0], ours.iloc[-1]
+        ax.annotate("", xy=(last.coverage, prec), xytext=(first.coverage, prec), zorder=4,
+                    arrowprops=dict(arrowstyle="-|>", color=color, linewidth=1.6, shrinkA=0, shrinkB=0))
+        ax.scatter([first.coverage, last.coverage], [prec, prec], s=size * np.array([first.length, last.length]),
+                   color=color, marker=marker, edgecolor=INK, linewidth=0.4, zorder=5,
+                   label=f"{label}, ${sym} \\in [{first.param:g}, {last.param:g}]$")
+        ax.annotate(f"${sym}={first.param:g}$", (first.coverage, prec), xytext=(0, -9),
+                    textcoords="offset points", fontsize=7, color=color, ha="center", va="top")
+        ax.annotate(f"${sym}={last.param:g}$", (last.coverage, prec), xytext=(8, 3),
+                    textcoords="offset points", fontsize=7, color=color, ha="left", va="bottom")
+        lines = [f"At precision {prec:.3f}:",
+                 f"{label}: coverage {first.coverage:.2f}$\\to${last.coverage:.2f}, "
+                 f"{first.length:.1f}$\\to${last.length:.1f} literals"]
+        for fam in ("anchors", "piaxp"):
+            name, _, c, mk = METHODS[fam]
+            q = at_precision(m[m.family == fam], prec)
+            if q is None:
+                lines.append(f"{name}: outside its precision range")
+                continue
+            ax.scatter([q["coverage"]], [prec], s=size * q["length"], facecolor="white", edgecolor=c,
+                       marker=mk, linewidth=1.2, zorder=4)
+            lines.append(f"{name}: coverage {q['coverage']:.2f}, {q['length']:.1f} literals")
+        ax.text(0.98, 0.98, "\n".join(lines), transform=ax.transAxes, ha="right", va="top", fontsize=7,
+                color=INK, bbox=dict(boxstyle="square,pad=0.4", facecolor="white", edgecolor=INK, linewidth=0.6))
+        ax.plot([], [], marker="o", markersize=6, markerfacecolor="white", markeredgecolor=INK_2, linestyle="--",
+                color=INK_2, linewidth=0.6, label="at our precision")
+    ax.set_xlabel("Test coverage")
+    ax.set_ylabel("Test precision")
+    lo, hi = ax.get_xlim()
+    ax.set_xlim(lo, hi + 0.06 * (hi - lo))     # room for the labels of the rightmost points
+    style_axis(ax)
+    ax.legend(loc="lower left", fontsize=7.5)
+    ax.set_title(f"Mean over {len(datasets)} datasets (marker area: length)", fontsize=9)
     return fig, m
 
 

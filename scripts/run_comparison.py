@@ -42,13 +42,17 @@ Methods (METHODS):
                      stlrocket; only the feature map differs
   catch22            aeon Catch22Classifier, default parameters (catch24 features per channel,
                      random forest)
-  tlinet             TLINet, after Li, Cai, Vasile and Tron 2023 (baselines.classification.tlinet): STL formula
-                     learned end to end by gradient descent, 3 predicates per variable, one-vs-rest
-                     with class-balanced hinge, prediction by the authors' evaluation of the hard
-                     network (the exact STL semantics of its formulas recorded as bacc_*_exact);
-                     architecture in tlinet.ARCHITECTURES (one clause, or two layers of 2
-                     or 4 clauses) chosen by CV on balanced accuracy over the same folds, ties to
-                     the simpler one; --tlinet_epochs epochs (500, the authors')
+  rocket             aeon RocketClassifier, default parameters (10000 kernels, ridge); series
+                     zero-padded to 9 (ROCKET_MIN_LENGTH)
+  quant              aeon QUANTClassifier, default parameters (quantiles of dyadic intervals,
+                     extra trees; one core, aeon exposes no n_jobs)
+  drcif              aeon DrCIFClassifier, default parameters (200 interval trees on catch22 and
+                     summary features of the series, its first difference and periodogram)
+  rdst               aeon RDSTClassifier, default parameters (10000 random dilated shapelets, ridge)
+  dtw_d              1-NN with dependent DTW (one warping path for all channels, as DTW_D in the
+                     bake off of Ruiz et al. 2021), full window: aeon
+                     KNeighborsTimeSeriesClassifier(distance="dtw", n_neighbors=1); not predicted
+                     on train (each series is its own neighbour), so bacc_train and acc_train are null
   roge               ROGE, after Nenzi, Silvetti, Bartocci and Bortolussi 2018 (baselines.classification.roge,
                      the roge package unchanged): one STL formula per binary problem, by a genetic
                      algorithm on the structure and GP-UCB on the parameters maximizing the
@@ -56,16 +60,13 @@ Methods (METHODS):
                      of largest robustness (two classes: one formula for class 1); its default
                      settings (--roge_ng generations), population capped at --roge_ne_max by
                      sampling the templates; no CV (no capacity hyperparameter)
-  ztime              Z-Time (baselines.classification.ztime, the authors' code from ZTIME_DIR): its
-                     randomized search over 5 configurations on a 67/33 train holdout, then
-                     refitted on the whole train set; records the chosen configuration
 
 Written to OUT_DIR/<dataset>/run<r>/:
   <method>.json      balanced accuracy and accuracy on train and test, fit and predict times,
                      and per-method details (stlrocket and minirocket_lasso: lambda and
                      number of selected features; stl_tree: chosen depth (null: unlimited), depth,
                      leaves and CV scores; bombara: the same, and the node count of each
-                     class's STL formula; tlinet: architecture, CV scores, formula sizes and training diagnostics;
+                     class's STL formula;
                      stl_ridge: alpha; mrseql: mode). Written last, so it marks the method as complete
   formulas.pkl.gz,   the formula bank and feature scales (sigma) of the run, written with the
   bank_stats.npz     STL features
@@ -73,8 +74,6 @@ Written to OUT_DIR/<dataset>/run<r>/:
                      (baselines.classification.tree.path_formulas)
   bombara_tree.json  the fitted Bombara tree: every node's split (primitive kind, variable,
                      time parameters, threshold) and weighted class counts
-  tlinet_formulas.json  the STL formula of every TLINet model (one per class, or one for class
-                     1 with two classes), with its size and the configuration
   roge_formulas.json the shifted STL formula of every ROGE model (one per class, or one for class
                      1 with two classes), with the formula before the shift, its G, size, seed
                      and the per-generation history
@@ -112,11 +111,10 @@ ROCKET_MIN_LENGTH = 9   # shortest series MiniRocket accepts
 # accepts 9 time steps but then fails ("unable to broadcast"), so it needs 10
 MULTIROCKET_MIN_LENGTH = 10
 METHODS = ("stlrocket", "stl_tree", "stl_ridge", "minirocket", "multirockethydra", "mrseql", "minirocket_lasso",
-           "bombara", "catch22", "tlinet", "roge", "ztime")
+           "bombara", "catch22", "rocket", "quant", "drcif", "rdst", "dtw_d", "roge")
 # settings of the experiments each method depends on, recorded in its json
 LASSO_SETTINGS = {"stlrocket": ("depth", "n_formulas", "cv", "cut_point"), "stl_tree": ("depth", "n_formulas", "cv"),
-                  "minirocket_lasso": ("cv", "cut_point"), "bombara": ("cv", "pso_particles", "pso_iter"),
-                  "tlinet": ("cv", "tlinet_epochs"), "roge": ("roge_ng", "roge_ne_max")}
+                  "minirocket_lasso": ("cv", "cut_point"), "bombara": ("cv", "pso_particles", "pso_iter"), "roge": ("roge_ng", "roge_ne_max")}
 
 
 def log(msg: str) -> None:
@@ -217,29 +215,6 @@ def run_bombara(ctx) -> dict:
             "cv_bacc": {str(d): s for d, s in cv_bacc.items()}, "pso": dataclasses.asdict(cfg)}
 
 
-def run_tlinet(ctx) -> dict:
-    from baselines.classification import tlinet
-    args, X_tr, y_tr, seed = ctx["args"], ctx["X_tr"], ctx["y_tr"], ctx["seed"]
-    cfg = tlinet.TLINetConfig(epochs=args.tlinet_epochs)
-    t = time.perf_counter()
-    folds = list(cv_splitter(y_tr, args.cv, seed).split(X_tr, y_tr))
-    arch, cv_bacc = tlinet.choose_architecture(X_tr, y_tr, folds, seed, cfg, device=args.device)
-    clf = tlinet.TLINetClassifier(arch, cfg, seed, args.device).fit(X_tr, y_tr)
-    fit_s = time.perf_counter() - t
-    (ctx["out"] / "tlinet_formulas.json").write_text(json.dumps(clf.to_json(), indent=1))
-    t = time.perf_counter()
-    p_te = clf.predict(ctx["X_te"])
-    predict_s = time.perf_counter() - t
-    sizes = clf.formula_sizes()
-    exact = scores(y_tr, clf.predict(X_tr, "exact"), ctx["y_te"], clf.predict(ctx["X_te"], "exact"))
-    return {**scores(y_tr, clf.predict(X_tr), ctx["y_te"], p_te),
-            **{f"{k}_exact": v for k, v in exact.items()}, "semantics": cfg.semantics,
-            "fit_s": fit_s, "predict_s": predict_s, "n_clauses": arch,
-            "cv_bacc": {str(a): s for a, s in cv_bacc.items()},
-            "formula_size": int(sum(sizes)), "class_formula_sizes": sizes, "refit_s": clf.fit_s_,
-            **{k: v for k, v in clf.diagnostics_.items() if k not in ("n_clauses", "bacc_train_exact")}}
-
-
 def run_roge(ctx) -> dict:
     from baselines.classification import roge
     args, X_tr, y_tr = ctx["args"], ctx["X_tr"], ctx["y_tr"]
@@ -287,11 +262,13 @@ def pad_series(X_tr, X_te, min_length: int):
     return np.pad(X_tr, pad), np.pad(X_te, pad), {"padded_from": int(T), "padded_to": int(min_length)}
 
 
-def run_aeon(ctx, make, min_length: int = 0) -> dict:
+def run_aeon(ctx, make, min_length: int = 0, dtype=None) -> dict:
     """Fit and evaluate the aeon classifier make(ctx) returns, as (classifier, details), on
-    the series zero-padded to min_length (pad_series)."""
+    the series zero-padded to min_length (pad_series), cast to dtype if given."""
     clf, details = make(ctx)
     X_tr, X_te, padded = pad_series(ctx["X_tr"], ctx["X_te"], min_length)
+    if dtype is not None:
+        X_tr, X_te = X_tr.astype(dtype), X_te.astype(dtype)
     t = time.perf_counter()
     clf.fit(X_tr, ctx["y_tr"])
     fit_s = time.perf_counter() - t
@@ -317,12 +294,41 @@ def make_catch22(ctx):
     return Catch22Classifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
 
 
-def run_ztime(ctx) -> dict:
-    from baselines.classification.ztime import ZTimeClassifier
-    clf = ZTimeClassifier(random_state=ctx["seed"])
-    res = run_aeon(ctx, lambda _: (clf, {}))
-    return {**res, "search_s": clf.search_s_, "params": clf.params_, "search": clf.search_,
-            "n_features": clf.n_features_, "alpha": float(clf.clf_.alpha_)}
+def make_rocket(ctx):
+    from aeon.classification.convolution_based import RocketClassifier
+    return RocketClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
+
+
+def make_quant(ctx):
+    from aeon.classification.interval_based import QUANTClassifier
+    return QUANTClassifier(random_state=ctx["seed"]), {}
+
+
+def make_drcif(ctx):
+    from aeon.classification.interval_based import DrCIFClassifier
+    return DrCIFClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
+
+
+def make_rdst(ctx):
+    from aeon.classification.shapelet_based import RDSTClassifier
+    return RDSTClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
+
+
+def run_dtw_d(ctx) -> dict:
+    """1-NN DTW_D, full window. Not predicted on train: every train series is its own nearest
+    neighbour at distance 0, so the train score is trivially 1 and would cost N_tr^2 DTWs."""
+    from aeon.classification.distance_based import KNeighborsTimeSeriesClassifier
+    clf = KNeighborsTimeSeriesClassifier(n_neighbors=1, distance="dtw", n_jobs=ctx["n_jobs"])
+    t = time.perf_counter()
+    clf.fit(ctx["X_tr"], ctx["y_tr"])
+    fit_s = time.perf_counter() - t
+    t = time.perf_counter()
+    p_te = clf.predict(ctx["X_te"])
+    predict_s = time.perf_counter() - t
+    return {"bacc_train": None, "acc_train": None,
+            "bacc_test": float(balanced_accuracy_score(ctx["y_te"], p_te)),
+            "acc_test": float(np.mean(np.asarray(ctx["y_te"]) == np.asarray(p_te))),
+            "fit_s": fit_s, "predict_s": predict_s, "distance": "dtw", "window": None}
 
 
 def _channel_proba(make, X_tr, y_tr, X_te):
@@ -404,9 +410,13 @@ RUNNERS = {
     "minirocket_lasso": run_minirocket_lasso,
     "bombara": run_bombara,
     "catch22": lambda ctx: run_aeon(ctx, make_catch22),
-    "tlinet": run_tlinet,
+    "rocket": lambda ctx: run_aeon(ctx, make_rocket, ROCKET_MIN_LENGTH),
+    "quant": lambda ctx: run_aeon(ctx, make_quant),
+    "drcif": lambda ctx: run_aeon(ctx, make_drcif),
+    # RDST's numba kernels mix its float64 shapelet buffers with X and fail on float32
+    "rdst": lambda ctx: run_aeon(ctx, make_rdst, dtype=np.float64),
+    "dtw_d": run_dtw_d,
     "roge": run_roge,
-    "ztime": run_ztime,
 }
 
 
@@ -446,7 +456,8 @@ def run(args, dataset: str, run_id: int) -> None:
         if method in LASSO_SETTINGS:
             res["settings"] = {k: getattr(args, k) for k in LASSO_SETTINGS[method]}
         (out / f"{method}.json").write_text(json.dumps({**base, "method": method, **res}, indent=1))
-        log(f"  {method}: balanced accuracy test {res['bacc_test']:.3f} (train {res['bacc_train']:.3f}), "
+        train = "n/a" if res["bacc_train"] is None else f"{res['bacc_train']:.3f}"
+        log(f"  {method}: balanced accuracy test {res['bacc_test']:.3f} (train {train}), "
             f"fit {res['fit_s']:.0f} s")
 
 
@@ -464,7 +475,6 @@ def main():
     p.add_argument("--n_jobs", type=int, default=available_cpus())
     p.add_argument("--pso_particles", type=int, default=stldecisiontree.PSOConfig.n_particles, help="bombara: swarm size")
     p.add_argument("--pso_iter", type=int, default=stldecisiontree.PSOConfig.n_iter, help="bombara: PSO iterations")
-    p.add_argument("--tlinet_epochs", type=int, default=500, help="tlinet: training epochs")
     p.add_argument("--roge_ng", type=int, default=3, help="roge: generations")
     p.add_argument("--roge_ne_max", type=int, default=54,
                    help="roge: population cap (templates sampled when they exceed it)")

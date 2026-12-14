@@ -18,7 +18,7 @@ the model and the rules from what they saved, and writes to results/case_study/:
                                formula on the train series by predicted class, the explained
                                series and the cut
   <dataset>_readability.csv    size, depth, atoms, variables and temporal operators of the test
-                               instance rules and of the global disjuncts (simplified formulae)
+                               instance rules and of the global disjuncts
   <dataset>_variables.pdf/.png share of the test instance rules of each predicted class that
                                read each variable
   <dataset>_atoms.csv          for each atom of the global explanations: threshold and, per
@@ -95,7 +95,7 @@ def load_run(res_dir: Path, dataset: str, run: int) -> dict:
     rcfg = VariantConfig(**cfg["rules"])
     train_rules = [dict(k=int(r.k), literals=r.literals, tp=int(r.tp_train) if r.n_literals else 0)
                    for r in rules["train"].itertuples()]
-    G = ir.global_explanations(train_rules, F["train"], X_tr, pred["train"], formulas, sigma, rcfg)
+    G = ir.global_explanations(train_rules, F["train"], pred["train"], formulas, sigma, rcfg)
     # The saved accuracy must be reproduced, or the rebuilt model is not the one explained
     acc = float((pred["test"] == true["test"]).mean())
     assert abs(acc - model["accuracy"]["test"]) < 1e-9, (acc, model["accuracy"]["test"])
@@ -121,9 +121,9 @@ def global_table(r: dict, out: Path) -> pd.DataFrame:
             rows.append({"class": r["classes"][k], "disjunct": n, "stl": str(phi),
                          "precision_test": m["precision"], "coverage_test": m["coverage"], **formula_stats(phi)})
     df = pd.DataFrame(rows)
-    # Must agree with the metrics run_explanations.py wrote for the simplified global explanations
+    # Must agree with the metrics run_explanations.py wrote for the global explanations
     saved = pd.read_csv(r["dir"] / "global_metrics.csv")
-    saved = saved[(saved.version == "simplified") & (saved.evaluated_on == "test")].set_index("class")
+    saved = saved[saved.evaluated_on == "test"].set_index("class")
     for c, g in df.groupby("class"):
         assert np.isclose(g.precision_test.iloc[0], saved.loc[c, "precision"], equal_nan=True), c
     with open(f"{out}_global.md", "w") as f:
@@ -207,7 +207,7 @@ def instance_figure(r: dict, out: Path):
     lines = []
     for row, i in zip(axes, picks):
         lits, k = rt.literals.iloc[i], int(rt.k.iloc[i])
-        phi = ir.rule_formula(lits, r["formulas"], r["sigma"], r["X"]["train"])
+        phi = ir.to_stl(lits, r["formulas"], r["sigma"])
         tag = "" if r["pred"]["test"][i] == r["true"]["test"][i] else f", true {r['classes'][r['true']['test'][i]]}"
         lines.append(f"test series {i} (predicted {r['classes'][k]}{tag}): {phi}")
         for ax, (j, e, s) in zip(row, lits):
@@ -237,12 +237,12 @@ def readability(r: dict, gdf: pd.DataFrame, out: Path) -> pd.DataFrame:
     rt = r["rules"]["test"]
     rows = []
     for row in rt[rt.n_literals > 0].itertuples():
-        phi = ir.rule_formula(row.literals, r["formulas"], r["sigma"], r["X"]["train"])
+        phi = ir.to_stl(row.literals, r["formulas"], r["sigma"])
         rows.append({"kind": "instance", "class": r["classes"][row.k], "literals": row.n_literals,
-                     "size_raw": row.size_raw, "vars": sorted({a.var_index for a, *_ in atom_spans(phi)}),
+                     "vars": sorted({a.var_index for a, *_ in atom_spans(phi)}),
                      **formula_stats(phi)})
     for row in gdf.itertuples():
-        rows.append({"kind": "global", "class": row._1, "literals": np.nan, "size_raw": np.nan,
+        rows.append({"kind": "global", "class": row._1, "literals": np.nan,
                      **{c: getattr(row, c) for c in ("size", "depth", "atoms", "variables", "n_G", "n_F", "n_U")}})
     df = pd.DataFrame(rows)
     df.drop(columns="vars").to_csv(f"{out}_readability.csv", index=False)
@@ -341,7 +341,7 @@ def main():
         save(instance_figure(r, out), f"{out}_instances")
         print(Path(f"{out}_instances.txt").read_text())
         read = readability(r, gdf, out)
-        print(read.groupby("kind")[["literals", "size_raw", "size", "depth", "atoms", "variables"]]
+        print(read.groupby("kind")[["literals", "size", "depth", "atoms", "variables"]]
               .describe().T.round(2).to_string())
         save(variables_figure(r, read), f"{out}_variables")
         print(atom_statistics(r, out).round(2).to_string(index=False))

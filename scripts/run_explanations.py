@@ -19,15 +19,15 @@ Everything is written to OUT_DIR/<dataset>/run<r>/:
   formulas.pkl.gz     the same bank as torcheck objects (pickle), to rebuild rules
   bank_stats.npz      sigma: train std of each formula's robustness, the feature scale;
                       with formulas.pkl.gz it rebuilds every rule exactly from its
-                      literals (instance_rules.rule_formula)
+                      literals (instance_rules.to_stl)
   rules_train.csv     one row per series: its instance rule as literals (formula index,
-  rules_test.csv      direction, cut), its simplified STL formula, the formula's metrics on
+  rules_test.csv      direction, cut), its STL formula, the formula's metrics on
                       train and test (the explained series itself left out), the share of
                       the rule's formulae (experiment_lib.rule_analysis.margin_share, nan if tied) and
                       tied: whether the series' top logit is not unique (its predicted class
                       is an index tie-break)
-  global_rules.csv    the rules of each class's global explanation, raw and simplified
-  global_metrics.csv  metrics of each global explanation (raw and simplified) on train/test
+  global_rules.csv    the rules of each class's global explanation
+  global_metrics.csv  metrics of each global explanation on train/test
   summary.json        headline numbers; written last, so it marks the run as complete
 
 All metrics are w.r.t. the classes predicted by the model: support (series satisfying
@@ -152,7 +152,7 @@ def run(args, dataset: str, run_id: int) -> None:
         return
     tied = {s: tied_predictions(F[s], W) for s in SPLITS}
 
-    # Instance rules, scored as their simplified STL formula
+    # Instance rules, scored as their STL formula
     rule_tables = {}
     for own in SPLITS:
         t = time.perf_counter()
@@ -166,14 +166,13 @@ def run(args, dataset: str, run_id: int) -> None:
         for i, r in enumerate(rules):
             row = {"i": i, "true_class": str(classes[true[own][i]]), "pred_class": str(classes[r["k"]]),
                    "k": r["k"], "n_literals": len(r["literals"]), "literals": json.dumps(r["literals"]),
-                   "lcb_train": r["lcb"], "size_raw": 0, "size": 0,
+                   "lcb_train": r["lcb"], "size": 0,
                    **{c: np.nan for s in SPLITS for c in metric_cols(s, dict.fromkeys(METRICS))},
                    "share": margin_share(F[own][i], W, [j for j, _, _ in r["literals"]])
                             if r["literals"] else np.nan,
                    "tied": bool(tied[own][i]), "rule": ""}
-            phi = ir.rule_formula(r["literals"], formulas, sigma, X_tr)
+            phi = ir.to_stl(r["literals"], formulas, sigma)
             if phi is not None:
-                row["size_raw"] = F0.formula_size(ir.to_stl(r["literals"], formulas, sigma))
                 row["size"] = F0.formula_size(phi)
                 for s in SPLITS:
                     m = ir.rule_metrics(eval_robustness(phi, Xs[s]) > 0, r["k"], pred[s],
@@ -185,26 +184,24 @@ def run(args, dataset: str, run_id: int) -> None:
         rule_tables[own] = pd.DataFrame(rows)
         rule_tables[own].to_csv(out / f"rules_{own}.csv", index=False)
         log(f"{own} rules: {len(rules)} in {times[f'rules_{own}_s']:.0f} s "
-            f"(+ {times[f'rules_{own}_eval_s']:.0f} s to simplify and score)")
+            f"(+ {times[f'rules_{own}_eval_s']:.0f} s to score)")
 
-    # Global explanations, raw and simplified
+    # Global explanations
     t = time.perf_counter()
-    args_g = (train_rules, F_tr, X_tr, pred["train"], formulas, sigma, rcfg)
-    G = {"raw": ir.global_explanations(*args_g, simplify=False), "simplified": ir.global_explanations(*args_g)}
+    G = ir.global_explanations(train_rules, F_tr, pred["train"], formulas, sigma, rcfg)
     rule_rows, metric_rows = [], []
-    for version, Gv in G.items():
-        for k, phis in sorted(Gv.items()):
-            for n, phi in enumerate(phis):
-                rule_rows.append({"class": str(classes[k]), "k": k, "version": version, "n": n,
-                                  "size": F0.formula_size(phi), "rule": str(phi)})
-            for s in SPLITS:
-                m = ir.rule_metrics(or_mask(phis, Xs[s]), k, pred[s])
-                metric_rows.append({"class": str(classes[k]), "k": k, "version": version, "evaluated_on": s,
-                                    "n_rules": len(phis), "size": sum(F0.formula_size(p) for p in phis), **m})
+    for k, phis in sorted(G.items()):
+        for n, phi in enumerate(phis):
+            rule_rows.append({"class": str(classes[k]), "k": k, "n": n,
+                              "size": F0.formula_size(phi), "rule": str(phi)})
+        for s in SPLITS:
+            m = ir.rule_metrics(or_mask(phis, Xs[s]), k, pred[s])
+            metric_rows.append({"class": str(classes[k]), "k": k, "evaluated_on": s,
+                                "n_rules": len(phis), "size": sum(F0.formula_size(p) for p in phis), **m})
     times["global_s"] = time.perf_counter() - t
     pd.DataFrame(rule_rows).to_csv(out / "global_rules.csv", index=False)
     # Explicit columns: a run with no global rule at all still gets a header
-    gm = pd.DataFrame(metric_rows, columns=["class", "k", "version", "evaluated_on", "n_rules", "size", *METRICS])
+    gm = pd.DataFrame(metric_rows, columns=["class", "k", "evaluated_on", "n_rules", "size", *METRICS])
     gm.to_csv(out / "global_metrics.csv", index=False)
 
     # Summary (written last: marks the run as complete)
@@ -223,10 +220,9 @@ def run(args, dataset: str, run_id: int) -> None:
             "median_share": float(found.share.median()) if found.share.notna().any() else float("nan"),
             "share_pos": float((found.share.dropna() > 0).mean()) if found.share.notna().any() else float("nan"),
             "tied": float(df.tied.mean())}
-    simp = gm[gm.version == "simplified"]
-    summary["global"] = {s: {"macro_precision": float(simp[simp.evaluated_on == s].precision.mean()),
-                             "macro_coverage": float(simp[simp.evaluated_on == s].coverage.mean())} for s in SPLITS}
-    summary["global"]["mean_rules"] = float(simp[simp.evaluated_on == "train"].n_rules.mean())
+    summary["global"] = {s: {"macro_precision": float(gm[gm.evaluated_on == s].precision.mean()),
+                             "macro_coverage": float(gm[gm.evaluated_on == s].coverage.mean())} for s in SPLITS}
+    summary["global"]["mean_rules"] = float(gm[gm.evaluated_on == "train"].n_rules.mean())
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     log(f"{dataset} run {run_id} done: test rules mean precision "
         f"{summary['rules_test']['mean_prec_test']:.3f}, global macro precision "

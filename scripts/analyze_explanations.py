@@ -6,7 +6,7 @@ over its complete runs (those with summary.json), plus the run counts.
     python scripts/analyze_explanations.py [--res_dir results/explanations_balanced] [--out FILE.csv]
 
 Rule metrics are those of the test-series instance rules (rules_test), evaluated on test;
-global metrics are those of the simplified global explanations on test. All are w.r.t.
+global metrics are those of the global explanations on test. All are w.r.t.
 the model's predictions (see run_explanations.py).
 """
 from __future__ import annotations

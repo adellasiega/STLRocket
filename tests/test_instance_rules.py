@@ -99,9 +99,9 @@ def test_ordered_rules():
         assert scan[:len(prefix)] == prefix and rules["ordered_scan"]["lcb"] >= rules["ordered_prefix"]["lcb"]
 
 
-def test_stl_and_simplification():
+def test_stl_matches_literals():
     """A rule's STL formula is satisfied by the series its literals cover, on the train
-    series, and simplification does not change them."""
+    series."""
     rng = np.random.default_rng(2)
     X = rng.standard_normal((80, 2, 20)).cumsum(axis=2).astype(np.float32)
     cfg = ExperimentConfig(
@@ -118,24 +118,8 @@ def test_stl_and_simplification():
             continue
         n_rules += 1
         mask = ir.covered(lits, F)
-        raw = ir.rule_formula(lits, formulas, sigma, X, simplify=False)
-        assert np.array_equal(eval_robustness(raw, X) > 0, mask)
-        assert np.array_equal(eval_robustness(ir.simplify_rule(raw, X), X) > 0, mask)
+        assert np.array_equal(eval_robustness(ir.to_stl(lits, formulas, sigma), X) > 0, mask)
     assert n_rules > 0
-
-
-def test_formula_key():
-    """Disjuncts are deduplicated by exact thresholds and bounds, not by their printed form,
-    which rounds thresholds to 4 decimals."""
-    from torcheck.stl import And, Atom, Globally
-
-    def phi(c, b):
-        return Globally(And(Atom(var_index=0, threshold=c, lte=False), Atom(var_index=1, threshold=-1.0, lte=True)),
-                        unbound=False, left_time_bound=2, right_time_bound=b)
-    assert ir.formula_key(phi(0.12341, 5)) == ir.formula_key(phi(0.12341, 5))
-    assert str(phi(0.12341, 5)) == str(phi(0.12342, 5))
-    assert ir.formula_key(phi(0.12341, 5)) != ir.formula_key(phi(0.12342, 5))
-    assert ir.formula_key(phi(0.12341, 5)) != ir.formula_key(phi(0.12341, 6))
 
 
 if __name__ == "__main__":

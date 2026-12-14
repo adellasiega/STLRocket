@@ -8,8 +8,7 @@ Explains one series of a dataset with every instance method of scripts/run_insta
   2. prints how many weights are nonzero and how many formulae they select
   3. explains the series --index of --split with every method; by default no method has a length cap
   4. prints each explanation, as the STL formula of each of its literals (their conjunction is
-     the rule) and as the simplified formula (same train series, can differ on others), both with
-     the negations pushed down to the atoms (pretty.nnf, same robustness), and its
+     the rule), with the negations pushed down to the atoms (pretty.nnf, same robustness), and its
      metrics, which are those of the rule itself:
        precision  share of the test series satisfying the rule that the model predicts as k
        coverage   share of the test series predicted as k that satisfy the rule
@@ -327,8 +326,6 @@ def main():
                   f"and the rule is scored for {classes[k]}:" + ("" if literals else " true (empty rule)"))
         for lit in literals:
             print(f"  and [phi_{m['S'][lit[0]]}] {nnf(ir.to_stl([lit], formulas, sigma))}")
-        if literals:
-            print(f"simplified: {nnf(ir.rule_formula(literals, formulas, sigma, X_tr))}")
         mt = ir.rule_metrics(ir.covered(literals, F_te), k, pred["test"], exclude=i if own == "test" else None)
         js = sorted({j for j, _, _ in literals})
         rows.append({"method": method, "precision": mt["precision"], "coverage": mt["coverage"],
