@@ -3,21 +3,17 @@
 Plots the explanation metrics of scripts/run_explanations.py per dataset, against the
 model's balanced accuracy on test. Means over each dataset's complete runs.
 
-    python scripts/plot_explanations.py [--res_dir results/explanations_balanced] [--out_dir results/figures]
+    python scripts/plot_explanations.py [--res_dir results/explanations_v4] [--out_dir results/figures]
 
 Writes, as PDF and PNG:
   explanations_per_dataset_{test,train}
                              one row per dataset (both sorted by model accuracy on test):
                              (a) precision and (b) recall (= coverage, w.r.t. the model's
-                             predictions) on the split of the instance rules
-                             of its series and of the global explanations; the model's balanced
-                             accuracy on the split and chance (1 / n_classes) are printed next
-                             to the dataset names;
-                             (c) mean precision of the instance rules vs mean F1 (over classes)
-                             of the global explanations on the split;
-                             (d) size (nodes of the STL formula) of an instance rule
-                             and of a class's global explanation (all its rules), averaged over
-                             series and classes respectively
+                             predictions) on the split of the instance rules of its series; the
+                             model's balanced accuracy on the split and chance (1 / n_classes) are
+                             printed next to the dataset names;
+                             (c) size (nodes of the STL formula) of an instance rule, averaged
+                             over series
   precision_vs_accuracy      instance-rule test precision against model accuracy, one point
                              per dataset, with the y = x diagonal
 """
@@ -35,7 +31,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analyze_explanations import flatten, mean_precision
 
-MODEL, RULES, GLOBAL = "#2a78d6", "#eb6834", "#1baf7a"
+MODEL, RULES = "#2a78d6", "#eb6834"
 INK, INK_2, GRID = "#0b0b0b", "#52514e", "#e4e3df"
 ABBREV = {
     "ArticularyWordRecognition": "AWR", "AtrialFibrillation": "AF", "BasicMotions": "BM", "Cricket": "CR",
@@ -56,24 +52,15 @@ plt.rcParams.update({
 
 def load(res_dir: str) -> pd.DataFrame:
     """Per-dataset means over complete runs. For each split s: model balanced accuracy, and the
-    precision, coverage and size of the rules of the series of s (rules_s) evaluated on s, and of
-    the global explanations evaluated on s. Rows sorted by model accuracy on test."""
+    precision, coverage and size of the rules of the series of s (rules_s) evaluated on s. Rows
+    sorted by model accuracy on test."""
     runs = []
     for p in Path(res_dir).glob("*/run*/summary.json"):
         s = json.loads(p.read_text())
         r = flatten(s, p.parent)
-        gm = pd.read_csv(p.parent / "global_metrics.csv")
-        r["g_size"] = gm[gm.evaluated_on == "train"]["size"].mean()
         tr = s["rules_train"]
         r.update(bacc_train=s["balanced_accuracy"]["train"], prec_train=mean_precision(p.parent, "train", "train"),
-                 cov_train=tr["mean_coverage_train"], size_train=tr["mean_size"],
-                 g_prec_train=s["global"]["train"]["macro_precision"],
-                 g_cov_train=s["global"]["train"]["macro_coverage"], size_test=r["size"])
-        for sp in ("train", "test"):
-            # F1 of each class's global explanation on sp (0 when nothing satisfies it), mean over classes
-            g = gm[gm.evaluated_on == sp]
-            P, R = g.precision.fillna(0), g.coverage
-            r[f"g_f1_{sp}"] = (2 * P * R / (P + R)).fillna(0).mean()
+                 cov_train=tr["mean_coverage_train"], size_train=tr["mean_size"], size_test=r["size"])
         runs.append(r)
     df = pd.DataFrame(runs)
     df = df[df.n_selected > 0]  # an empty model has no rules to score
@@ -83,9 +70,6 @@ def load(res_dir: str) -> pd.DataFrame:
 
 def dot_panel(ax, t: pd.DataFrame, series: list, title: str, xmax: float = 1.0) -> None:
     y = np.arange(len(t))
-    for i in y:  # thin guide joining the two explanations of each row
-        vals = [t[c].iloc[i] for c, _, _ in series]
-        ax.plot([min(vals), max(vals)], [i, i], color=GRID, lw=2, zorder=1, solid_capstyle="round")
     for col, color, label in series:
         ax.scatter(t[col], y, s=42, color=color, edgecolor="white", lw=1, zorder=3, label=label)
     if xmax == 1.0:
@@ -107,17 +91,13 @@ def dot_panel(ax, t: pd.DataFrame, series: list, title: str, xmax: float = 1.0) 
 
 
 def per_dataset(t: pd.DataFrame, split: str, out: Path) -> None:
-    fig, (a, b, d, c) = plt.subplots(1, 4, figsize=(17, 0.28 * len(t) + 1.6), sharey=True,
-                                     gridspec_kw={"width_ratios": [1, 1, 1, 0.8]})
-    R, G = "Instance rules", "Global explanations"
-    dot_panel(a, t, [(f"prec_{split}", RULES, R), (f"g_prec_{split}", GLOBAL, G)],
-              f"Average precision on {split}")
-    dot_panel(b, t, [(f"cov_{split}", RULES, R), (f"g_cov_{split}", GLOBAL, G)],
-              f"Average recall on {split}")
-    dot_panel(d, t, [(f"prec_{split}", RULES, R), (f"g_f1_{split}", GLOBAL, G)],
-              f"Local precision vs global F1 on {split}")
-    dot_panel(c, t, [(f"size_{split}", RULES, R), ("g_size", GLOBAL, G)],
-              "Average formula size (nodes)", xmax=1.2 * t[["size_train", "size_test", "g_size"]].max().max())
+    fig, (a, b, c) = plt.subplots(1, 3, figsize=(13, 0.28 * len(t) + 1.6), sharey=True,
+                                  gridspec_kw={"width_ratios": [1, 1, 0.8]})
+    R = "Instance rules"
+    dot_panel(a, t, [(f"prec_{split}", RULES, R)], f"Average precision on {split}")
+    dot_panel(b, t, [(f"cov_{split}", RULES, R)], f"Average recall on {split}")
+    dot_panel(c, t, [(f"size_{split}", RULES, R)],
+              "Average formula size (nodes)", xmax=1.2 * t[["size_train", "size_test"]].max().max())
     # Model accuracy and chance as a small table between the dataset names and the first panel
     a.set_yticks(np.arange(len(t)), t.index)
     a.tick_params(axis="y", pad=92)
@@ -172,7 +152,7 @@ def save(fig, stem: Path) -> None:
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--res_dir", default="results/explanations_balanced")
+    p.add_argument("--res_dir", default="results/explanations_v4")
     p.add_argument("--out_dir", default="results/figures")
     args = p.parse_args()
     out = Path(args.out_dir)

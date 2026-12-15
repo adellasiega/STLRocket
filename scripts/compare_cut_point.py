@@ -33,8 +33,6 @@ METRICS = [
     ("val_coverage_val", "Instance coverage", True),
     ("val_length", "Instance length", True),
     ("val_attr_share", "Instance share", True),
-    ("global_f1_val", "Global $F_1$", True),
-    ("global_rules_per_class", "Global disjuncts per class", True),
     ("time", "Explanation time (s)", True),
 ]
 

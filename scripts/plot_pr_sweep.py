@@ -1,9 +1,11 @@
 #!/usr/bin/env python
 """
 Precision-coverage trade-off of the instance explanations of STLRocket (over the confidence alpha
-of its Wilson bound), the probabilistic inflated AXp (over delta) and Anchors (over its precision
-threshold tau), from `PR_SWEEP=1 bash scripts/run_instance_comparison.sh` (methods stlrocket@<alpha>,
-piaxp@<delta>, anchors@<tau>: same models and explained test series).
+of its Wilson bound), the probabilistic inflated AXp (over delta), Anchors (over its precision
+threshold tau) and LUX (over the depth d of its tree, inf: no limit), from
+`PR_SWEEP=1 bash scripts/run_instance_comparison.sh` (methods stlrocket@<alpha>, piaxp@<delta>,
+anchors@<tau>, lux@<d>: same models and explained test series). --families limits the methods
+(e.g. without LUX, which times out on large models and so narrows the common datasets).
 
 Per (dataset, method variant), over its runs: test precision is the mean over the explanations
 satisfied by at least one other test series (average precision, never pooled), coverage and
@@ -18,7 +20,7 @@ models); the others are listed and appear in the per-dataset figure. Written to 
                           length (literals). Mean over the common datasets.
   pr_sweep_datasets.pdf/.png  panel (a) for every dataset
 
-    python scripts/plot_pr_sweep.py [--in_dir results/pr_sweep] [--out_dir results/figures]
+    python scripts/plot_pr_sweep.py [--in_dir results/pr_sweep_v2] [--out_dir results/figures]
 """
 from __future__ import annotations
 
@@ -34,7 +36,9 @@ import pandas as pd
 # method -> (label, parameter symbol, color, marker)
 METHODS = {"stlrocket": ("STLRocket", r"\alpha", "#2a78d6", "o"),
            "piaxp": ("PIAXp", r"\delta", "#eb6834", "s"),
-           "anchors": ("Anchors", r"\tau", "#1baf7a", "^")}
+           "anchors": ("Anchors", r"\tau", "#1baf7a", "^"),
+           "lux": ("LUX", "d", "#9c27b0", "D")}
+OTHERS = ("piaxp", "anchors", "lux")     # the methods compared with ours at its precision
 INK, INK_2, GRID = "#000000", "#444444", "#d9d9d9"
 
 plt.rcParams.update({
@@ -47,7 +51,15 @@ plt.rcParams.update({
 })
 
 
-def load(in_dir: Path) -> pd.DataFrame:
+def fmt(v: float) -> str:
+    """A parameter value in math text: inf (LUX without a depth limit) as the infinity sign."""
+    return r"\infty" if np.isinf(v) else f"{v:g}"
+
+
+def load(in_dir: Path, families: list[str]) -> pd.DataFrame:
+    """Test-series rows of the variants of families, restricted to the series every one of them
+    attempted (LUX and Anchors explain only the first --sampled_max_explained series of a run, and
+    may stop after repeated timeouts), so that all curves are over the same series."""
     files = sorted(in_dir.glob("*.instances.csv.gz"))
     if not files:
         raise SystemExit(f"no .instances.csv.gz in {in_dir}")
@@ -57,9 +69,11 @@ def load(in_dir: Path) -> pd.DataFrame:
     d = d[(d.split == "test") & (d.status != "skipped")].copy()
     d["family"] = d.method.str.split("@").str[0]
     d["param"] = pd.to_numeric(d.method.str.split("@").str[1], errors="coerce")
-    d = d[d.family.isin(METHODS)]
+    d = d[d.family.isin(families)]
     d["found"] = d.found.astype(bool)
-    return d
+    n_methods = d.groupby(["dataset", "run"]).method.transform("nunique")
+    n_rows = d.groupby(["dataset", "run", "i"]).method.transform("nunique")
+    return d[n_rows == n_methods]
 
 
 def points(d: pd.DataFrame) -> pd.DataFrame:
@@ -90,7 +104,7 @@ def draw_pr(ax, p: pd.DataFrame, size_scale: float, annotate: bool):
                    edgecolor=INK, linewidth=0.4, zorder=3, label=label)
         if annotate:
             for _, r in s.iloc[[0, -1]].iterrows():
-                ax.annotate(f"${sym}={r.param:g}$", (r.coverage, r.precision), xytext=(4, 4),
+                ax.annotate(f"${sym}={fmt(r.param)}$", (r.coverage, r.precision), xytext=(4, 4),
                             textcoords="offset points", fontsize=7, color=color)
     style_axis(ax)
 
@@ -115,7 +129,7 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
          [["precision", "coverage", "length", "found"]].mean().reset_index())
     fig, ax = plt.subplots(figsize=(4.8, 3.8), constrained_layout=True)
     size = 25
-    for fam in ("piaxp", "anchors"):
+    for fam in OTHERS:
         label, sym, color, marker = METHODS[fam]
         s = m[m.family == fam].sort_values("param")
         if s.empty:
@@ -123,12 +137,12 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
         ax.plot(s.coverage, s.precision, color=color, linewidth=1.0, zorder=2)
         ax.scatter(s.coverage, s.precision, s=size * s.length, color=color, marker=marker,
                    edgecolor=INK, linewidth=0.4, zorder=3,
-                   label=f"{label}, ${sym} \\in [{s.param.min():g}, {s.param.max():g}]$")
+                   label=f"{label}, ${sym} \\in [{fmt(s.param.min())}, {fmt(s.param.max())}]$")
         # low threshold: right of and below its marker; high threshold: PIAXp's (top left) to the
         # right, Anchors' (next to our segment) to the left and above
         high = ("left", "center", (9, 0)) if fam == "piaxp" else ("right", "bottom", (-7, 2))
         for r, (ha, va, xy) in ((s.iloc[0], ("left", "top", (6, -2))), (s.iloc[-1], high)):
-            ax.annotate(f"${sym}={r.param:g}$", (r.coverage, r.precision), xytext=xy,
+            ax.annotate(f"${sym}={fmt(r.param)}$", (r.coverage, r.precision), xytext=xy,
                         textcoords="offset points", fontsize=7, color=color, ha=ha, va=va)
 
     ours = m[m.family == "stlrocket"].sort_values("param")
@@ -141,15 +155,17 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
                     arrowprops=dict(arrowstyle="-|>", color=color, linewidth=1.6, shrinkA=0, shrinkB=0))
         ax.scatter([first.coverage, last.coverage], [prec, prec], s=size * np.array([first.length, last.length]),
                    color=color, marker=marker, edgecolor=INK, linewidth=0.4, zorder=5,
-                   label=f"{label}, ${sym} \\in [{first.param:g}, {last.param:g}]$")
-        ax.annotate(f"${sym}={first.param:g}$", (first.coverage, prec), xytext=(0, -9),
+                   label=f"{label}, ${sym} \\in [{fmt(first.param)}, {fmt(last.param)}]$")
+        ax.annotate(f"${sym}={fmt(first.param)}$", (first.coverage, prec), xytext=(0, -9),
                     textcoords="offset points", fontsize=7, color=color, ha="center", va="top")
-        ax.annotate(f"${sym}={last.param:g}$", (last.coverage, prec), xytext=(8, 3),
+        ax.annotate(f"${sym}={fmt(last.param)}$", (last.coverage, prec), xytext=(8, 3),
                     textcoords="offset points", fontsize=7, color=color, ha="left", va="bottom")
         lines = [f"At precision {prec:.3f}:",
                  f"{label}: coverage {first.coverage:.2f}$\\to${last.coverage:.2f}, "
                  f"{first.length:.1f}$\\to${last.length:.1f} literals"]
-        for fam in ("anchors", "piaxp"):
+        for fam in OTHERS:
+            if not (m.family == fam).any():
+                continue
             name, _, c, mk = METHODS[fam]
             q = at_precision(m[m.family == fam], prec)
             if q is None:
@@ -193,14 +209,16 @@ def plot_datasets(p: pd.DataFrame):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--in_dir", type=Path, default=Path("results/pr_sweep"))
+    ap.add_argument("--in_dir", type=Path, default=Path("results/pr_sweep_v2"))
     ap.add_argument("--out_dir", type=Path, default=Path("results/figures"))
+    ap.add_argument("--families", nargs="+", choices=list(METHODS), default=list(METHODS),
+                    help="methods to plot (default: all present)")
     ap.add_argument("--min_found", type=float, default=0.5,
                     help="share of series every variant must explain for a dataset to enter the mean")
     args = ap.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    p = points(load(args.in_dir))
+    p = points(load(args.in_dir, args.families))
     p.to_csv(args.out_dir / "pr_sweep_points.csv", index=False)
     n_variants = p.method.nunique()
     ok = p[p.found >= args.min_found].groupby("dataset").method.nunique()

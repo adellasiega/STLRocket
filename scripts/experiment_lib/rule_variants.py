@@ -70,10 +70,11 @@ CANDIDATE_METHODS = {"gxi": ir.candidate_scores, "ig": ig_scores, "union": union
 
 # ---------------------------------------------------------------- constructions
 def beam_rule(U, grids, keep, pos, score, cfg: VariantConfig):
-    """Beam search over conjunctions of at most cfg.n_max literals (p, s), p a column of U:
-    the rule with the largest Wilson bound met at any step (on equal bound the shorter one,
-    then the one with more TP), or None. score: attribution score of each column, the last
-    tie-break between extensions. cfg.beam_width rules are kept per step."""
+    """Beam search over conjunctions of literals (p, s), p a column of U: the rule with the
+    largest Wilson bound met at any step (on equal bound the shorter one, then the one with
+    more TP), or None. score: attribution score of each column, the last tie-break between
+    extensions. cfg.beam_width rules are kept per step. The search stops at the first step
+    whose extensions do not improve the best rule (or when there are none left)."""
     def summary(lits, mask):
         return dict(literals=lits, mask=mask)
 
@@ -82,7 +83,7 @@ def beam_rule(U, grids, keep, pos, score, cfg: VariantConfig):
 
     beam = [summary((), keep.copy())]              # B_0 = {T}
     best = None
-    for _ in range(cfg.n_max):
+    while True:
         ext = {}                                   # literal set -> (sort key, literals, support, tp)
         for state in beam:
             used = {p for p, _ in state["literals"]}
@@ -121,11 +122,14 @@ def beam_rule(U, grids, keep, pos, score, cfg: VariantConfig):
         ranked = sorted(ext.values(), key=lambda e: e[0], reverse=True)
         beam = [summary(lits, ir.covered([(p, 1.0, s) for p, s in lits], U) & keep)
                 for _, lits, _, _ in ranked[:cfg.beam_width]]
-        # Track the best rule over all extensions of all steps
+        # Track the best rule over all extensions of all steps; stop when this step found none better
+        improved = False
         for sort_key, lits, n, tp in ranked:
             cand = dict(literals=lits, tp=tp, lcb=sort_key[0])
             if best is None or rank(cand) > rank(best):
-                best = cand
+                best, improved = cand, True
+        if not improved:
+            break
 
     return best["literals"] if best is not None else None
 
@@ -136,8 +140,6 @@ def _ordered(U, grids, keep, pos, cfg, prefix: bool, nocut: bool):
     0 (a literal only asks for the sign the formula has on tau)."""
     lits, mask, cur = [], keep.copy(), -np.inf
     for p in range(U.shape[1]):
-        if len(lits) == cfg.n_max:
-            break
         grid = grids[p][:1] if nocut else grids[p]
         cut, n, tp, lcb = ir.literal_options(U[mask, p], pos[mask], grid, cfg)
         if len(cut) == 0:

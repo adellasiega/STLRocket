@@ -54,7 +54,6 @@ from stlrocket.features import _children
 from stlrocket.pretty import DATASET_INFO, atom_spans, atom_threshold, nnf, window
 from torcheck.stl import And, Atom, Eventually, Globally, Not, Until
 
-NO_CAP = 1_000_000
 CLASS_COLOR, OTHER_COLOR, WRONG_COLOR, INK = "#2a78d6", "#bdbdbd", "#d62728", "#000000"
 
 
@@ -240,8 +239,6 @@ def main():
     p.add_argument("--methods", nargs="+", default=list(METHODS), choices=list(METHODS))
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--n_formulas", type=int, default=10000)
-    p.add_argument("--n_max", type=int, default=NO_CAP,
-                   help="max literals (ours), predicates (Anchors), tree depth (LUX); default: no cap")
     p.add_argument("--anchor_timeout", type=float, default=300.0)
     p.add_argument("--lore_timeout", type=float, default=600.0)
     p.add_argument("--lux_timeout", type=float, default=900.0)
@@ -277,11 +274,11 @@ def main():
         p.error(f"--index must be in 0..{len(F[own]) - 1} for the {own} split")
     x, k = F[own][i], int(pred[own][i])
     print(f"\n{own} series {i}: predicted {classes[k]}, true {y[own][i]}")
-    rcfg = ir.RuleConfig(n_max=args.n_max)
+    rcfg = ir.RuleConfig()
     seed = args.seed * 1_000_003 + i + (0 if own == "train" else 500_009)
     lo, hi = F_tr.min(axis=0), F_tr.max(axis=0)
     acfg = {"threshold": 0.95, "delta": 0.1, "tau": 0.15, "batch_size": 100, "beam_size": 4,
-            "n_max": args.n_max, "timeout": args.anchor_timeout}
+            "timeout": args.anchor_timeout}
     explainers = {}   # built before timing: shared by all series in the experiments
     if "anchors" in args.methods:
         explainers["anchors"] = Anchors(F_tr, W, S, classes, acfg)
@@ -289,7 +286,7 @@ def main():
         explainers["lore"] = Lore(F_tr, W, S, pred["train"], {"timeout": args.lore_timeout})
     if "lux" in args.methods:
         explainers["lux"] = Lux(F_tr, W, S, pred["train"], {
-            "timeout": args.lux_timeout, "neighborhood_size": 0.1, "max_depth": args.n_max})
+            "timeout": args.lux_timeout, "neighborhood_size": 0.1})
     sampler = MarginalSampler(F_tr, W, 2000) if "piaxp" in args.methods else None
 
     def explain(method: str):

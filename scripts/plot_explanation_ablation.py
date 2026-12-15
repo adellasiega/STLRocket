@@ -4,19 +4,17 @@ Plots the validation ablation of the explanation method (scripts/run_explanation
 
     python scripts/plot_explanation_ablation.py [--res_dir results/ablation_old/explanations_v2] [--out_dir results/figures]
 
-Metrics are those of the instance rules of the validation series (evaluated on validation) and
-of the global explanations on validation, all w.r.t. the model's predictions. Runs whose model
+Metrics are those of the instance rules of the validation series (evaluated on validation),
+w.r.t. the model's predictions. Runs whose model
 selected no formula are dropped. Every figure averages runs within a dataset first and datasets
 second. Writes, as PDF and PNG:
   expl_ablation_variants        one panel per metric: mean over datasets of each construction,
                                 one point per confidence level (candidates gxi). Error bars:
                                 standard error over datasets
   expl_ablation_paired          per dataset, ordered_scan - beam (gxi, --confidence) on precision,
-                                coverage, attribution share and global F1, mean +- s.e. over runs
+                                coverage and attribution share, mean +- s.e. over runs
   expl_ablation_tradeoff        per dataset, precision against attribution share of the four
                                 constructions (gxi, --confidence), joined per dataset
-  expl_ablation_global_rules    rules per class of the global explanation and its F1 against the
-                                number of fit series per class (gxi, --confidence)
 """
 from __future__ import annotations
 
@@ -45,8 +43,6 @@ METRICS = [   # column, label, lower is better
     ("val_length", "Rule length (literals)", True),
     ("val_attr_share", "Attribution share", False),
     ("val_flip", "Prediction flips without $R$", False),
-    ("global_f1_val", "Global explanation F1", False),
-    ("global_rules_per_class", "Global rules per class", True),
     ("time", "Time per run (s)", True),
 ]
 
@@ -55,7 +51,6 @@ def load_variants(res_dir: Path) -> pd.DataFrame:
     df = pd.concat([pd.read_csv(f) for f in sorted(res_dir.glob("*.variants.csv"))], ignore_index=True)
     df = df[df.n_selected > 0].copy()
     df["time"] = df.time_fit_s + df.time_val_s
-    df["fit_per_class"] = df.n_fit / df.n_classes
     return df
 
 
@@ -65,7 +60,7 @@ def per_dataset(df: pd.DataFrame, by: list[str], cols: list[str]) -> pd.DataFram
 
 def plot_variants(df: pd.DataFrame):
     d = per_dataset(df[df.candidates == "gxi"], ["construction", "confidence"], [c for c, _, _ in METRICS])
-    fig, axes = plt.subplots(2, 4, figsize=(9.6, 4.6), constrained_layout=True)
+    fig, axes = plt.subplots(2, 3, figsize=(7.2, 4.6), constrained_layout=True)
     x0 = np.arange(len(CONSTRUCTIONS))
     offsets = dict(zip(CONFIDENCES, (-0.2, 0.0, 0.2)))
     for ax, (col, label, lower) in zip(axes.flat, METRICS):
@@ -89,12 +84,12 @@ def plot_variants(df: pd.DataFrame):
 def plot_paired(df: pd.DataFrame, confidence: float):
     s = df[(df.candidates == "gxi") & (df.confidence == confidence)]
     panels = [("val_prec_val", "Rule precision"), ("val_coverage_val", "Rule coverage"),
-              ("val_attr_share", "Attribution share"), ("global_f1_val", "Global F1")]
+              ("val_attr_share", "Attribution share")]
     wide = s.pivot_table(index=["dataset", "run"], columns="construction", values=[c for c, _ in panels])
     stats = {c: (wide[c]["ordered_scan"] - wide[c]["beam"]).dropna().groupby("dataset").agg(["mean", "sem"])
              for c, _ in panels}
     order = stats["val_prec_val"]["mean"].sort_values().index
-    fig, axes = plt.subplots(1, len(panels), figsize=(9.6, 0.2 * len(order) + 1.3), sharey=True,
+    fig, axes = plt.subplots(1, len(panels), figsize=(7.2, 0.2 * len(order) + 1.3), sharey=True,
                              constrained_layout=True)
     color = CONSTRUCTIONS["ordered_scan"][1]
     y = np.arange(len(order))
@@ -133,28 +128,6 @@ def plot_tradeoff(df: pd.DataFrame, confidence: float):
     return fig
 
 
-def plot_global_rules(df: pd.DataFrame, confidence: float):
-    s = per_dataset(df[(df.candidates == "gxi") & (df.confidence == confidence)], ["construction"],
-                    ["fit_per_class", "global_rules_per_class", "global_f1_val"])
-    fig, axes = plt.subplots(1, 2, figsize=(8.0, 3.2), constrained_layout=True, sharex=True)
-    for ax, (col, label) in zip(axes, [("global_rules_per_class", "Global rules per class"),
-                                       ("global_f1_val", "Global explanation F1 (validation)")]):
-        for c, (name, color, marker, _) in CONSTRUCTIONS.items():
-            g = s[s.construction == c]
-            ax.scatter(g.fit_per_class, g[col], color=color, marker=marker, s=22, label=name,
-                       edgecolors="white", linewidths=0.5)
-        ax.set_xscale("log")
-        ax.set_xlabel("Fit series per class")
-        ax.set_ylabel(label)
-        style_axis(ax)
-    big = s.loc[s.fit_per_class.idxmax(), "dataset"]
-    g = s[(s.dataset == big) & (s.construction == "beam")].iloc[0]
-    axes[1].annotate(big, (g.fit_per_class, g.global_f1_val), xytext=(-8, 4), textcoords="offset points",
-                     ha="right", fontsize=8, color=INK_2)
-    axes[0].legend(loc="upper left", fontsize=8)
-    return fig
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--res_dir", default="results/ablation_old/explanations_v2")
@@ -169,7 +142,6 @@ def main():
         "expl_ablation_variants": plot_variants(df),
         "expl_ablation_paired": plot_paired(df, args.confidence),
         "expl_ablation_tradeoff": plot_tradeoff(df, args.confidence),
-        "expl_ablation_global_rules": plot_global_rules(df, args.confidence),
     }
     for name, fig in figures.items():
         for ext in ("pdf", "png"):

@@ -15,15 +15,14 @@ Variants: every combination of
   candidates    attribution score that selects and ranks the formulae (VariantConfig.candidates)
   confidence    confidence level of the Wilson bound
 Each variant builds the instance rules of the fit series (each left out of its own counts) and
-of the validation series, and the global explanation of each class from the rules of the fit
-series. Rules are scored in feature space (instance_rules.covered), which is equivalent to
+of the validation series. Rules are scored in feature space (instance_rules.covered), which is equivalent to
 evaluating their STL formula, w.r.t. the classes predicted by the model. Faithfulness to the
 model is measured on the explained series itself (faithfulness).
 
 Written to OUT_DIR, one set of files per dataset and run (prefix <dataset>_run<r>):
   .variants.csv        one row per variant: rule length, precision lower bound, precision and
                        coverage of the instance rules on fit and validation, their
-                       faithfulness, precision, coverage and F1 of the global explanations, times
+                       faithfulness, times
   .instances.csv.gz    one row per (variant, explained series): its rule as literals
                        (formula index, direction, cut) and its counts on fit and validation
   .done.json           settings and status; written last, so it marks the run as complete
@@ -62,13 +61,6 @@ SPLITS = ("fit", "val")
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
-
-
-def f1(m: dict) -> float:
-    """F1 of a rule_metrics dict (0 with no true positive, nan if the class is absent)."""
-    if np.isnan(m["coverage"]):
-        return np.nan
-    return 2 * m["tp"] / (m["support"] + m["tp"] / m["coverage"]) if m["tp"] else 0.0
 
 
 def faithfulness(x: np.ndarray, W: np.ndarray, literals: list) -> dict:
@@ -114,26 +106,6 @@ def instance_rows(rules: list[dict], idx: np.ndarray, own: str, F: dict, pred: d
                         f"prec_{s}": m["precision"], f"coverage_{s}": m["coverage"]})
         rows.append(row)
     return rows
-
-
-def global_summary(fit_rules: list[dict], F: dict, pred: dict, n_classes: int, rcfg: ir.RuleConfig) -> dict:
-    """Macro metrics over classes of the global explanations built from fit_rules. A class
-    without rules has coverage and F1 0 and no precision."""
-    G = ir.global_rules(fit_rules, F["fit"], pred["fit"], rcfg)
-    out = {"global_rules_per_class": float(np.mean([len(G.get(k, [])) for k in range(n_classes)])),
-           "global_literals_per_class": float(np.mean([sum(len(lits) for lits in G.get(k, []))
-                                                       for k in range(n_classes)]))}
-    for s in SPLITS:
-        per_class = []
-        for k in range(n_classes):
-            mask = np.zeros(len(F[s]), dtype=bool)
-            for lits in G.get(k, []):
-                mask |= ir.covered(lits, F[s])
-            m = ir.rule_metrics(mask, k, pred[s])
-            per_class.append({"precision": m["precision"], "coverage": m["coverage"], "f1": f1(m)})
-        df = pd.DataFrame(per_class)
-        out.update({f"global_{c}_{s}": float(df[c].mean()) for c in df.columns})   # nan-skipping means
-    return out
 
 
 def variant_summary(df: pd.DataFrame) -> dict:
@@ -208,8 +180,8 @@ def run(args, dataset: str, run_id: int) -> None:
 
     variant_rows, instance_frames = [], []
     for construction, candidates, confidence in itertools.product(args.constructions, args.candidates, args.confidences):
-        rcfg = rv.VariantConfig(n_max=args.n_max, beam_width=args.beam_width, confidence=confidence,
-                             min_new_share=args.min_new_share, candidates=candidates, construction=construction)
+        rcfg = rv.VariantConfig(beam_width=args.beam_width, confidence=confidence,
+                             candidates=candidates, construction=construction)
         variant = {"construction": construction, "candidates": candidates, "confidence": confidence}
         rows, times, rules = [], {}, {}
         for own in SPLITS:
@@ -223,12 +195,11 @@ def run(args, dataset: str, run_id: int) -> None:
         for col, value in reversed(list(variant.items())):
             df.insert(0, col, value)
         instance_frames.append(df)
-        variant_rows.append({**base, **variant, **variant_summary(df),
-                             **global_summary(rules["fit"], F, pred, len(index), rcfg), **times})
+        variant_rows.append({**base, **variant, **variant_summary(df), **times})
         v = variant_rows[-1]
         log(f"  {construction:14s} {candidates:5s} {confidence:.2f}: val rules precision {v['val_prec_val']:.3f}, "
             f"coverage {v['val_coverage_val']:.3f}, length {v['val_length']:.2f}, attribution share "
-            f"{v['val_attr_share']:.2f}, global F1 val {v['global_f1_val']:.3f} "
+            f"{v['val_attr_share']:.2f} "
             f"({times['time_fit_s'] + times['time_val_s']:.0f} s)")
     pd.DataFrame(variant_rows).to_csv(out_dir / f"{stem}.variants.csv", index=False)
     inst = pd.concat(instance_frames, ignore_index=True)
@@ -253,10 +224,7 @@ def main():
     p.add_argument("--confidences", type=float, nargs="+", default=[0.9, 0.95, 0.99],
                    help="confidence levels of the Wilson bound")
     defaults = rv.VariantConfig()
-    p.add_argument("--n_max", type=int, default=defaults.n_max, help="max literals per rule")
     p.add_argument("--beam_width", type=int, default=defaults.beam_width)
-    p.add_argument("--min_new_share", type=float, default=defaults.min_new_share,
-                   help="global: share of its class a rule must newly cover to enter the OR")
     p.add_argument("--max_explained", type=int, default=1000,
                    help="series explained per split; larger splits are subsampled (same series for every variant)")
     p.add_argument("--base_seed", type=int, default=0)

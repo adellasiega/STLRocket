@@ -19,6 +19,7 @@
 #   METHODS="mrseql" bash scripts/run_comparison.sh               # only some methods
 #   OUT_DIR=/path/to/dir bash scripts/run_comparison.sh           # another output directory
 #   RESAMPLE=1 RUNS="$(seq -s ' ' 0 29)" bash scripts/run_comparison.sh   # run r on resample r
+#   EXTRA_ARGS="--bustle_time_limit 1800" bash scripts/run_comparison.sh   # more options of run_comparison.py
 #
 # Each array task runs every method on one (dataset, run); results go to
 # OUT_DIR/<dataset>/run<r>/<method>.json. Methods whose json exists are skipped, so
@@ -52,6 +53,7 @@ BASE_SEED=0
 
 METHODS=(${METHODS:-minirocket multirockethydra minirocket_lasso stl_tree stl_ridge})
 RESAMPLE="${RESAMPLE:-}"   # non-empty: run r is trained and tested on resample r (0: official split)
+EXTRA_ARGS="${EXTRA_ARGS:-}"   # appended to every task's command
 
 MAX_ARRAY_SIZE=1001   # cluster's MaxArraySize: task ids must be < this
 # ===========================================================================
@@ -67,7 +69,7 @@ task_command() {  # $1 = task id -> prints the python command
     echo python -u scripts/run_comparison.py \
         --datasets "$dataset" --runs "$run" --methods "${METHODS[@]}" --depth "$DEPTH" \
         --n_formulas "$N_FORMULAS" --cv "$CV" --cut_point "$CUT_POINT" --base_seed "$BASE_SEED" \
-        --device cpu --out_dir "$OUT_DIR" ${RESAMPLE:+--resample}
+        --device cpu --out_dir "$OUT_DIR" ${RESAMPLE:+--resample} ${EXTRA_ARGS}
 }
 
 # ---- not inside SLURM: submit (or print) the array ----
@@ -81,8 +83,8 @@ if [[ -z "$SLURM_ARRAY_TASK_ID" ]]; then
         exit 1
     fi
     mkdir -p logs/slurm "$OUT_DIR"
-    # The task list depends on ONLY, RUNS and METHODS, the output on OUT_DIR and RESAMPLE: pass them to the tasks.
-    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",METHODS="${METHODS[*]}",OUT_DIR="$OUT_DIR",RESAMPLE="$RESAMPLE" \
+    # The task list depends on ONLY, RUNS and METHODS, the output on OUT_DIR, RESAMPLE and EXTRA_ARGS: pass them to the tasks.
+    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",METHODS="${METHODS[*]}",OUT_DIR="$OUT_DIR",RESAMPLE="$RESAMPLE",EXTRA_ARGS="$EXTRA_ARGS" \
         ${SBATCH_EXTRA} --array=0-$(( N_TASKS - 1 )) "$0"
     exit $?
 fi

@@ -48,7 +48,7 @@ def check_rule(rule, i, F, pred, cfg):
     """A returned rule is consistent with its series and its counts are the ones of covered()."""
     assert rule["k"] == pred[i]
     assert all(s >= 0 and e * F[i, j] > s for j, e, s in rule["literals"])   # consistency
-    assert len({j for j, _, _ in rule["literals"]}) == len(rule["literals"]) <= cfg.n_max
+    assert len({j for j, _, _ in rule["literals"]}) == len(rule["literals"]) <= rule["n_candidates"]
     m = ir.rule_metrics(ir.covered(rule["literals"], F), rule["k"], pred, exclude=i)
     assert (m["tp"], m["support"]) == (rule["tp"], rule["support"]) and m["support"] >= 1
     assert np.isclose(rule["lcb"], ir.wilson_lower(m["tp"], m["support"], cfg.confidence))

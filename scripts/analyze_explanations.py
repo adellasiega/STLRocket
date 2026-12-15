@@ -3,11 +3,10 @@
 Aggregates the runs of scripts/run_explanations.py: one row per dataset, mean (and std)
 over its complete runs (those with summary.json), plus the run counts.
 
-    python scripts/analyze_explanations.py [--res_dir results/explanations_balanced] [--out FILE.csv]
+    python scripts/analyze_explanations.py [--res_dir results/explanations_v4] [--out FILE.csv]
 
-Rule metrics are those of the test-series instance rules (rules_test), evaluated on test;
-global metrics are those of the global explanations on test. All are w.r.t.
-the model's predictions (see run_explanations.py).
+Rule metrics are those of the test-series instance rules (rules_test), evaluated on test,
+w.r.t. the model's predictions (see run_explanations.py).
 """
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ def mean_precision(run: Path, own: str, s: str) -> float:
 
 
 def flatten(s: dict, run: Path) -> dict:
-    r, g, t = s["rules_test"], s["global"], s["times_s"]
+    r, t = s["rules_test"], s["times_s"]
     return {
         "dataset": s["dataset"], "run": s["run"], "n_train": s["n_train"], "n_test": s["n_test"],
         "n_classes": s["n_classes"], "n_selected": s["n_selected"],
@@ -38,15 +37,13 @@ def flatten(s: dict, run: Path) -> dict:
         "length": r["mean_length"], "size": r["mean_size"],
         # absent in runs from before share was recorded
         "share": r.get("median_share", np.nan), "share_pos": r.get("share_pos", np.nan), "tied": r.get("tied", np.nan),
-        "g_prec_train": g["train"]["macro_precision"], "g_prec_test": g["test"]["macro_precision"],
-        "g_cov_test": g["test"]["macro_coverage"], "g_rules": g["mean_rules"],
         "hours": sum(t.values()) / 3600,
     }
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--res_dir", default="results/explanations_balanced")
+    p.add_argument("--res_dir", default="results/explanations_v4")
     p.add_argument("--out", default=None, help="write the per-dataset table to this CSV")
     args = p.parse_args()
 
@@ -67,14 +64,14 @@ def main():
     cols = [c for c in df.columns if c not in ("dataset", "run", "n_train", "n_test", "n_classes")]
     g = df.groupby("dataset")
     table = g[["n_train", "n_test", "n_classes"]].first().join(g[cols].mean())
-    table = table.join(g[["bacc_test", "prec_test", "g_prec_test"]].std().add_suffix("_std"))
+    table = table.join(g[["bacc_test", "prec_test"]].std().add_suffix("_std"))
     table = counts.join(table).sort_index(key=lambda i: i.str.lower())
     if args.out:
         table.to_csv(args.out)
 
     pd.set_option("display.width", 250, "display.max_columns", 50)
     show = ["n_train", "n_classes", "n_selected", "bacc_test", "found", "prec_train", "prec_test", "cov_test",
-            "length", "size", "share", "share_pos", "tied", "g_prec_test", "g_cov_test", "g_rules", "hours"]
+            "length", "size", "share", "share_pos", "tied", "hours"]
     print(counts.join(table[show]).to_string(float_format=lambda x: f"{x:.3f}"))
     done = df[df.n_selected > 0]
     print(f"\n{len(df)} complete runs on {df.dataset.nunique()} datasets; "

@@ -7,7 +7,7 @@
 #SBATCH --partition=Main
 
 # Full explanation pipeline (scripts/run_explanations.py) as a SLURM array: model,
-# instance rules for every train and test series, global explanations.
+# instance rules for every train and test series.
 #
 # Usage, from PROJECT_DIR:
 #   bash scripts/run_explanations.sh              # submit the whole array
@@ -27,8 +27,8 @@
 # ============================== configuration ==============================
 PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
-# explanations_balanced/: Oct 2026 code, before the size tie-break of the global rules
-OUT_DIR="${PROJECT_DIR}/results/explanations_v3"
+# explanations_v3/: with the 3-literal cap, the simplification and the global explanations
+OUT_DIR="${PROJECT_DIR}/results/explanations_v4"
 
 DATASETS=(
     ArticularyWordRecognition AtrialFibrillation BasicMotions Cricket
@@ -47,13 +47,11 @@ CV=3
 CUT_POINT=1.0
 BASE_SEED=0
 
-# Instance rules and global explanations (defaults of stlrocket.instance_rules.RuleConfig)
-N_MAX=3
+# Instance rules (defaults of stlrocket.instance_rules.RuleConfig)
 CONSTRUCTION=ordered_scan
 CANDIDATES=gxi
 BEAM_WIDTH=5      # beam search only
 CONFIDENCE=0.95
-MIN_NEW_SHARE=0.05
 
 MAX_ARRAY_SIZE=1001   # cluster's MaxArraySize: task ids must be < this
 # ===========================================================================
@@ -70,8 +68,7 @@ task_command() {  # $1 = task id -> prints the python command
         --datasets "$dataset" --runs "$run" --depth "$DEPTH" --n_formulas "$N_FORMULAS" \
         --cv "$CV" --cut_point "$CUT_POINT" --base_seed "$BASE_SEED" --device cpu \
         --construction "$CONSTRUCTION" --candidates "$CANDIDATES" \
-        --n_max "$N_MAX" --beam_width "$BEAM_WIDTH" --confidence "$CONFIDENCE" \
-        --min_new_share "$MIN_NEW_SHARE" \
+        --beam_width "$BEAM_WIDTH" --confidence "$CONFIDENCE" \
         --out_dir "$OUT_DIR"
 }
 

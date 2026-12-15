@@ -2,8 +2,7 @@
 """
 Full explanation pipeline (stlrocket/instance_rules.py, paper Section "Explanations") per dataset and run:
 formula bank and lasso as in the experiments (no intercept, 1-SE lambda), instance rules
-for every train and test series, and global explanations per class. Seeded by
-base_seed + run.
+for every train and test series. Seeded by base_seed + run.
 
 Everything is written to OUT_DIR/<dataset>/run<r>/:
   config.json         all settings (ExperimentConfig, RuleConfig, seed)
@@ -26,8 +25,6 @@ Everything is written to OUT_DIR/<dataset>/run<r>/:
                       the rule's formulae (experiment_lib.rule_analysis.margin_share, nan if tied) and
                       tied: whether the series' top logit is not unique (its predicted class
                       is an index tie-break)
-  global_rules.csv    the rules of each class's global explanation
-  global_metrics.csv  metrics of each global explanation on train/test
   summary.json        headline numbers; written last, so it marks the run as complete
 
 All metrics are w.r.t. the classes predicted by the model: support (series satisfying
@@ -73,14 +70,6 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def or_mask(phis: list, X: np.ndarray) -> np.ndarray:
-    """Mask of the series of X satisfying the OR of phis."""
-    mask = np.zeros(len(X), dtype=bool)
-    for phi in phis:
-        mask |= eval_robustness(phi, X) > 0
-    return mask
-
-
 def metric_cols(prefix: str, m: dict) -> dict:
     return {f"support_{prefix}": m["support"], f"tp_{prefix}": m["tp"],
             f"prec_{prefix}": m["precision"], f"coverage_{prefix}": m["coverage"]}
@@ -105,8 +94,8 @@ def run(args, dataset: str, run_id: int) -> None:
         cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
         device=args.device,
     )
-    rcfg = rv.VariantConfig(n_max=args.n_max, beam_width=args.beam_width,
-                         confidence=args.confidence, min_new_share=args.min_new_share,
+    rcfg = rv.VariantConfig(beam_width=args.beam_width,
+                         confidence=args.confidence,
                          candidates=args.candidates, construction=args.construction)
     (out / "config.json").write_text(json.dumps(
         {"dataset": dataset, "run": run_id, "seed": seed, "experiment": dataclasses.asdict(cfg),
@@ -159,8 +148,6 @@ def run(args, dataset: str, run_id: int) -> None:
         rules = rv.explain_instances(F[own], W, F_tr, pred["train"], rcfg, train=own == "train",
                                      n_jobs=args.n_jobs)
         times[f"rules_{own}_s"] = time.perf_counter() - t
-        if own == "train":
-            train_rules = rules
         t = time.perf_counter()
         rows = []
         for i, r in enumerate(rules):
@@ -186,24 +173,6 @@ def run(args, dataset: str, run_id: int) -> None:
         log(f"{own} rules: {len(rules)} in {times[f'rules_{own}_s']:.0f} s "
             f"(+ {times[f'rules_{own}_eval_s']:.0f} s to score)")
 
-    # Global explanations
-    t = time.perf_counter()
-    G = ir.global_explanations(train_rules, F_tr, pred["train"], formulas, sigma, rcfg)
-    rule_rows, metric_rows = [], []
-    for k, phis in sorted(G.items()):
-        for n, phi in enumerate(phis):
-            rule_rows.append({"class": str(classes[k]), "k": k, "n": n,
-                              "size": F0.formula_size(phi), "rule": str(phi)})
-        for s in SPLITS:
-            m = ir.rule_metrics(or_mask(phis, Xs[s]), k, pred[s])
-            metric_rows.append({"class": str(classes[k]), "k": k, "evaluated_on": s,
-                                "n_rules": len(phis), "size": sum(F0.formula_size(p) for p in phis), **m})
-    times["global_s"] = time.perf_counter() - t
-    pd.DataFrame(rule_rows).to_csv(out / "global_rules.csv", index=False)
-    # Explicit columns: a run with no global rule at all still gets a header
-    gm = pd.DataFrame(metric_rows, columns=["class", "k", "evaluated_on", "n_rules", "size", *METRICS])
-    gm.to_csv(out / "global_metrics.csv", index=False)
-
     # Summary (written last: marks the run as complete)
     summary = {"dataset": dataset, "run": run_id, "seed": seed, "depth": args.depth, "n_formulas": args.n_formulas,
                "n_train": len(X_tr), "n_test": len(X_te), "n_classes": len(classes),
@@ -220,13 +189,9 @@ def run(args, dataset: str, run_id: int) -> None:
             "median_share": float(found.share.median()) if found.share.notna().any() else float("nan"),
             "share_pos": float((found.share.dropna() > 0).mean()) if found.share.notna().any() else float("nan"),
             "tied": float(df.tied.mean())}
-    summary["global"] = {s: {"macro_precision": float(gm[gm.evaluated_on == s].precision.mean()),
-                             "macro_coverage": float(gm[gm.evaluated_on == s].coverage.mean())} for s in SPLITS}
-    summary["global"]["mean_rules"] = float(gm[gm.evaluated_on == "train"].n_rules.mean())
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     log(f"{dataset} run {run_id} done: test rules mean precision "
-        f"{summary['rules_test']['mean_prec_test']:.3f}, global macro precision "
-        f"{summary['global']['test']['macro_precision']:.3f} on test")
+        f"{summary['rules_test']['mean_prec_test']:.3f} on test")
 
 
 def main():
@@ -242,11 +207,8 @@ def main():
                    help="how an instance rule is built")
     p.add_argument("--candidates", choices=list(rv.CANDIDATE_METHODS), default=defaults.candidates,
                    help="attribution that selects and ranks the candidate formulae")
-    p.add_argument("--n_max", type=int, default=defaults.n_max, help="max literals per rule")
     p.add_argument("--beam_width", type=int, default=defaults.beam_width, help="beam search only")
     p.add_argument("--confidence", type=float, default=defaults.confidence, help="confidence of the Wilson bound")
-    p.add_argument("--min_new_share", type=float, default=defaults.min_new_share,
-                   help="global: share of its class a rule must newly cover to enter the OR")
     p.add_argument("--base_seed", type=int, default=0)
     p.add_argument("--device", default="cpu")
     p.add_argument("--n_jobs", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)),

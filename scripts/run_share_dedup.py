@@ -129,7 +129,7 @@ def run(args, dataset: str, run_id: int) -> None:
         cv=args.cv, cut_point=args.cut_point, fit_intercept=False, base_seed=args.base_seed,
         device=args.device,
     )
-    rcfg = rv.VariantConfig(n_max=args.n_max, beam_width=args.beam_width, confidence=args.confidence,
+    rcfg = rv.VariantConfig(beam_width=args.beam_width, confidence=args.confidence,
                          candidates=args.candidates, construction=args.construction)
     t = time.perf_counter()
     _, F_fit_all, F_val_all, _ = build_formula_bank(X["fit"], X["val"], y[fit_idx], cfg, seed)
@@ -203,7 +203,6 @@ def main():
     p.add_argument("--construction", default=defaults.construction, choices=list(rv.CONSTRUCTIONS))
     p.add_argument("--candidates", default=defaults.candidates, choices=list(rv.CANDIDATE_METHODS))
     p.add_argument("--confidence", type=float, default=defaults.confidence)
-    p.add_argument("--n_max", type=int, default=defaults.n_max, help="max literals per rule")
     p.add_argument("--beam_width", type=int, default=defaults.beam_width)
     p.add_argument("--max_explained", type=int, default=1000,
                    help="series explained per split; larger splits are subsampled (same series for both arms)")

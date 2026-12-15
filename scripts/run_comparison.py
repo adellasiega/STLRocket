@@ -53,6 +53,13 @@ Methods (METHODS):
                      bake off of Ruiz et al. 2021), full window: aeon
                      KNeighborsTimeSeriesClassifier(distance="dtw", n_neighbors=1); not predicted
                      on train (each series is its own neighbour), so bacc_train and acc_train are null
+  tlinet             TLINet, after Li, Cai, Vasile and Tron 2023 (baselines.classification.tlinet): STL formula
+                     learned end to end by gradient descent, 3 predicates per variable, one-vs-rest
+                     with class-balanced hinge, prediction by the authors' evaluation of the hard
+                     network (the exact STL semantics of its formulas recorded as bacc_*_exact);
+                     architecture in tlinet.ARCHITECTURES (one clause, or two layers of 2
+                     or 4 clauses) chosen by CV on balanced accuracy over the same folds, ties to
+                     the simpler one; --tlinet_epochs epochs (500, the authors')
   roge               ROGE, after Nenzi, Silvetti, Bartocci and Bortolussi 2018 (baselines.classification.roge,
                      the roge package unchanged): one STL formula per binary problem, by a genetic
                      algorithm on the structure and GP-UCB on the parameters maximizing the
@@ -60,13 +67,21 @@ Methods (METHODS):
                      of largest robustness (two classes: one formula for class 1); its default
                      settings (--roge_ng generations), population capped at --roge_ne_max by
                      sampling the templates; no CV (no capacity hyperparameter)
+  bustle             BUSTLE, after Pigozzi, Medvet and Nenzi 2024 (baselines.classification.bustle, the
+                     authors' Java code unchanged, installed by scripts/setup_bustle.sh): one STL formula
+                     per binary problem by grammar-guided GP on the structure with a GP-based local
+                     search of the parameters (its Main: population 500, 50 generations), one-vs-rest
+                     as roge; series min-max scaled with the train bounds; each binary run stops at the
+                     first generation past --bustle_time_limit seconds (the generations reached are
+                     recorded); models run --bustle_parallel at a time, each on n_jobs / that threads;
+                     no CV
 
 Written to OUT_DIR/<dataset>/run<r>/:
   <method>.json      balanced accuracy and accuracy on train and test, fit and predict times,
                      and per-method details (stlrocket and minirocket_lasso: lambda and
                      number of selected features; stl_tree: chosen depth (null: unlimited), depth,
                      leaves and CV scores; bombara: the same, and the node count of each
-                     class's STL formula;
+                     class's STL formula; tlinet: architecture, CV scores, formula sizes and training diagnostics;
                      stl_ridge: alpha; mrseql: mode). Written last, so it marks the method as complete
   formulas.pkl.gz,   the formula bank and feature scales (sigma) of the run, written with the
   bank_stats.npz     STL features
@@ -74,6 +89,10 @@ Written to OUT_DIR/<dataset>/run<r>/:
                      (baselines.classification.tree.path_formulas)
   bombara_tree.json  the fitted Bombara tree: every node's split (primitive kind, variable,
                      time parameters, threshold) and weighted class counts
+  tlinet_formulas.json  the STL formula of every TLINet model (one per class, or one for class
+                     1 with two classes), with its size and the configuration
+  bustle_formulas.json  the STL formula of every BUSTLE model, with its G, size, seed, generations
+                     reached, fit time and per-generation log, and the min-max bounds
   roge_formulas.json the shifted STL formula of every ROGE model (one per class, or one for class
                      1 with two classes), with the formula before the shift, its G, size, seed
                      and the per-generation history
@@ -111,10 +130,11 @@ ROCKET_MIN_LENGTH = 9   # shortest series MiniRocket accepts
 # accepts 9 time steps but then fails ("unable to broadcast"), so it needs 10
 MULTIROCKET_MIN_LENGTH = 10
 METHODS = ("stlrocket", "stl_tree", "stl_ridge", "minirocket", "multirockethydra", "mrseql", "minirocket_lasso",
-           "bombara", "catch22", "rocket", "quant", "drcif", "rdst", "dtw_d", "roge")
+           "bombara", "catch22", "rocket", "quant", "drcif", "rdst", "dtw_d", "tlinet", "roge", "bustle")
 # settings of the experiments each method depends on, recorded in its json
 LASSO_SETTINGS = {"stlrocket": ("depth", "n_formulas", "cv", "cut_point"), "stl_tree": ("depth", "n_formulas", "cv"),
-                  "minirocket_lasso": ("cv", "cut_point"), "bombara": ("cv", "pso_particles", "pso_iter"), "roge": ("roge_ng", "roge_ne_max")}
+                  "minirocket_lasso": ("cv", "cut_point"), "bombara": ("cv", "pso_particles", "pso_iter"), "tlinet": ("cv", "tlinet_epochs"), "roge": ("roge_ng", "roge_ne_max"),
+                  "bustle": ("bustle_time_limit", "bustle_generations", "bustle_parallel")}
 
 
 def log(msg: str) -> None:
@@ -215,6 +235,29 @@ def run_bombara(ctx) -> dict:
             "cv_bacc": {str(d): s for d, s in cv_bacc.items()}, "pso": dataclasses.asdict(cfg)}
 
 
+def run_tlinet(ctx) -> dict:
+    from baselines.classification import tlinet
+    args, X_tr, y_tr, seed = ctx["args"], ctx["X_tr"], ctx["y_tr"], ctx["seed"]
+    cfg = tlinet.TLINetConfig(epochs=args.tlinet_epochs)
+    t = time.perf_counter()
+    folds = list(cv_splitter(y_tr, args.cv, seed).split(X_tr, y_tr))
+    arch, cv_bacc = tlinet.choose_architecture(X_tr, y_tr, folds, seed, cfg, device=args.device)
+    clf = tlinet.TLINetClassifier(arch, cfg, seed, args.device).fit(X_tr, y_tr)
+    fit_s = time.perf_counter() - t
+    (ctx["out"] / "tlinet_formulas.json").write_text(json.dumps(clf.to_json(), indent=1))
+    t = time.perf_counter()
+    p_te = clf.predict(ctx["X_te"])
+    predict_s = time.perf_counter() - t
+    sizes = clf.formula_sizes()
+    exact = scores(y_tr, clf.predict(X_tr, "exact"), ctx["y_te"], clf.predict(ctx["X_te"], "exact"))
+    return {**scores(y_tr, clf.predict(X_tr), ctx["y_te"], p_te),
+            **{f"{k}_exact": v for k, v in exact.items()}, "semantics": cfg.semantics,
+            "fit_s": fit_s, "predict_s": predict_s, "n_clauses": arch,
+            "cv_bacc": {str(a): s for a, s in cv_bacc.items()},
+            "formula_size": int(sum(sizes)), "class_formula_sizes": sizes, "refit_s": clf.fit_s_,
+            **{k: v for k, v in clf.diagnostics_.items() if k not in ("n_clauses", "bacc_train_exact")}}
+
+
 def run_roge(ctx) -> dict:
     from baselines.classification import roge
     args, X_tr, y_tr = ctx["args"], ctx["X_tr"], ctx["y_tr"]
@@ -232,6 +275,27 @@ def run_roge(ctx) -> dict:
             "class_formula_sizes": sizes, "G": [m["G"] for m in clf.models_],
             "model_fit_s": [m["fit_s"] for m in clf.models_], "ne": clf.models_[0]["ne"],
             "options": dataclasses.asdict(opts)}
+
+
+def run_bustle(ctx) -> dict:
+    from baselines.classification import bustle
+    args, X_tr, y_tr, X_te = ctx["args"], ctx["X_tr"], ctx["y_tr"], ctx["X_te"]
+    opts = bustle.BUSTLEOptions(generations=args.bustle_generations, time_limit_s=args.bustle_time_limit)
+    t = time.perf_counter()
+    clf = bustle.BUSTLEClassifier(opts, ctx["seed"], ctx["n_jobs"], args.bustle_parallel).fit(X_tr, y_tr, X_te)
+    fit_s = time.perf_counter() - t
+    (ctx["out"] / "bustle_formulas.json").write_text(json.dumps(clf.to_json(), indent=1))
+    t = time.perf_counter()
+    p_te = clf.predict(X_te)   # the robustness was computed in fit
+    predict_s = time.perf_counter() - t
+    sizes = clf.formula_sizes()
+    gens = [m["generations"] for m in clf.models_]
+    return {**scores(y_tr, clf.predict(X_tr), ctx["y_te"], p_te),
+            "fit_s": fit_s, "predict_s": predict_s, "formula_size": int(sum(sizes)),
+            "class_formula_sizes": sizes, "G": [m["G"] for m in clf.models_],
+            "model_fit_s": [m["fit_s"] for m in clf.models_], "generations": gens,
+            "complete": all(g >= opts.generations for g in gens), "n_parallel": clf.n_parallel_,
+            "threads": clf.threads_, "options": dataclasses.asdict(opts)}
 
 
 def run_stl_ridge(ctx) -> dict:
@@ -416,7 +480,9 @@ RUNNERS = {
     # RDST's numba kernels mix its float64 shapelet buffers with X and fail on float32
     "rdst": lambda ctx: run_aeon(ctx, make_rdst, dtype=np.float64),
     "dtw_d": run_dtw_d,
+    "tlinet": run_tlinet,
     "roge": run_roge,
+    "bustle": run_bustle,
 }
 
 
@@ -475,9 +541,15 @@ def main():
     p.add_argument("--n_jobs", type=int, default=available_cpus())
     p.add_argument("--pso_particles", type=int, default=stldecisiontree.PSOConfig.n_particles, help="bombara: swarm size")
     p.add_argument("--pso_iter", type=int, default=stldecisiontree.PSOConfig.n_iter, help="bombara: PSO iterations")
+    p.add_argument("--tlinet_epochs", type=int, default=500, help="tlinet: training epochs")
     p.add_argument("--roge_ng", type=int, default=3, help="roge: generations")
     p.add_argument("--roge_ne_max", type=int, default=54,
                    help="roge: population cap (templates sampled when they exceed it)")
+    p.add_argument("--bustle_time_limit", type=float, default=3600.0,
+                   help="bustle: wall seconds per binary model, checked between generations")
+    p.add_argument("--bustle_generations", type=int, default=50, help="bustle: generations (BUSTLE's Main: 50)")
+    p.add_argument("--bustle_parallel", type=int, default=None,
+                   help="bustle: models run at a time (default: as many as n_jobs allows); fewer saves memory")
     p.add_argument("--resample", action="store_true",
                    help="run r on resample r of the dataset (0: the official split) instead of the official split")
     p.add_argument("--feature_cache", default=None, help="directory where STL feature matrices are saved and reused")

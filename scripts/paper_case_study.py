@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from plot_comparison import INK, GRID, style_axis  # also sets the paper's rcParams
 from case_study import label
-from explain_series import NO_CAP, get_model
+from explain_series import get_model
 from experiment_lib.rule_analysis import margin_share
 from stlrocket import instance_rules as ir
 from stlrocket.data import load_dataset
@@ -179,7 +179,7 @@ def main():
     y = {"train": y_tr, "test": y_te}
     pred = {s: ir.predict_indices(F[s], m["W"]) for s in F}
     X_raw = {s: X * std[None, :, None] + mean[None, :, None] for s, X in (("train", X_tr), ("test", X_te))}
-    rcfg = ir.RuleConfig(n_max=NO_CAP)
+    rcfg = ir.RuleConfig()
     own = args.split
     args.out_dir.mkdir(parents=True, exist_ok=True)
 

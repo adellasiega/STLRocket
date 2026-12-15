@@ -13,10 +13,10 @@ robustness F computed once; the variants only differ in how F becomes features:
 By the shift property F - mu is the robustness of the shifted formula phi^{-mu}, so the
 feature-space rules are exactly STL rules on shifted formulae for every variant. Then, as in
 the experiments: lasso without intercept (1-SE lambda), instance rules of every train and test
-series (feature space, model-faithful), global explanation by greedy cover. Reported per
+series (feature space, model-faithful). Reported per
 (setting, variant, run): test balanced accuracy, recall of the majority and minority classes,
 share of test series predicted as the majority class, selected formulae, mean precision,
-coverage and length of the instance rules of the test series, global macro F1 on test.
+coverage and length of the instance rules of the test series.
 
     python scripts/run_centering_ablation.py --runs 0 1 2 3 4 5 6 7 8 9
     python scripts/run_centering_ablation.py --summary_only
@@ -37,7 +37,6 @@ from sklearn.utils.class_weight import compute_sample_weight
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from run_instance_comparison import global_scores
 from stlrocket.config import ExperimentConfig
 from stlrocket.data import load_dataset, standardize_series
 from stlrocket.features import _make_generator, extract_features, set_device
@@ -46,7 +45,7 @@ from stlrocket import instance_rules as ir
 
 VARIANTS = ("scale", "center", "center_bal")
 METRICS = ("bacc_test", "recall_major", "recall_minor", "pred_major_share", "n_selected",
-           "prec_test", "coverage_test", "length", "global_f1_test")
+           "prec_test", "coverage_test", "length")
 
 
 def log(msg: str) -> None:
@@ -88,7 +87,6 @@ def evaluate(X_tr, X_te, y_tr, y_te, cfg, seed, rcfg, major, minor):
            "n_selected": int(np.any(W != 0, axis=0).sum())}
     if row["n_selected"] == 0:          # empty model: every logit 0, nothing to explain
         return row | {m: np.nan for m in METRICS[5:]}
-    tr_rules = ir.explain_instances(X_tr, W, X_tr, pred["train"], rcfg, train=True)
     te_rules = ir.explain_instances(X_te, W, X_tr, pred["train"], rcfg)
     found = [r for r in te_rules if r["literals"]]
     prec, cov = [], []
@@ -97,13 +95,8 @@ def evaluate(X_tr, X_te, y_tr, y_te, cfg, seed, rcfg, major, minor):
             m = ir.rule_metrics(ir.covered(r["literals"], X_te), r["k"], pred["test"], exclude=i)
             prec.append(m["precision"])
             cov.append(m["coverage"])
-    rules = [{"k": r["k"], "length": len(r["literals"]), "tp_train": r["tp"],
-              "mask_train": ir.covered(r["literals"], X_tr) if r["literals"] else None,
-              "mask_test": ir.covered(r["literals"], X_te) if r["literals"] else None} for r in tr_rules]
-    g = global_scores(rules, pred["train"], pred["test"], rcfg.min_new_share)
     return row | {"prec_test": np.nanmean(prec) if not np.all(np.isnan(prec)) else np.nan, "coverage_test": np.nanmean(cov) if cov else np.nan,
-                  "length": np.mean([len(r["literals"]) for r in found]) if found else np.nan,
-                  "global_f1_test": float(np.mean([x["f1"] for x in g])) if g else np.nan}
+                  "length": np.mean([len(r["literals"]) for r in found]) if found else np.nan}
 
 
 def run(args, run_id, rows):

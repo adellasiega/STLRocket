@@ -1,4 +1,4 @@
-"""Instance rules and global explanations (paper, Section "Explanations").
+"""Instance rules (paper, Section "Explanations").
 
 An instance rule L(tau) for the prediction k = f(tau) is a conjunction of literals, one
 per reparametrized formula phi_j of the bank (already centred on the train series, see
@@ -17,8 +17,7 @@ lower confidence bound of the precision TP / support (wilson_lower), which favou
 that are both precise and supported by many series.
 
 The STL formula of a rule is the conjunction of its literals (to_stl), with no further
-simplification. A global explanation of class k (global_explanations) is an OR of few,
-general instance rules of the train series predicted as k (select_disjuncts).
+simplification.
 """
 from __future__ import annotations
 
@@ -33,16 +32,12 @@ import numpy as np
 from torcheck.stl import And, Not
 
 from .features import shift_atom_thresholds
-from .formula_sampler import F0
 
 
 @dataclass
 class RuleConfig:
-    """Hyperparameters of instance rules and global explanations."""
-    n_max: int = 3                       # max literals per rule
+    """Hyperparameters of instance rules."""
     confidence: float = 0.95             # confidence level of the Wilson lower bound
-    min_new_share: float | None = 0.05   # global: a rule enters the OR only if it covers this share
-                                         # of its class in new train series (None: every distinct rule)
 
 
 def model_logits_matrix(model) -> np.ndarray:
@@ -189,13 +184,12 @@ def ordered_scan(U, grids, keep, pos, score, cfg: RuleConfig):
     attribution score (the order of candidate_scores) and a formula becomes a literal, at its
     cut with the largest Wilson bound given the literals already chosen (then more TP, then
     the looser cut), only if that raises the bound of the rule; otherwise it is skipped and the
-    scan goes on down the ranking, until cfg.n_max literals. The search is over cuts only, so
-    score (the attribution of each column) is not used. A formula with no cut satisfied by a
+    scan goes on down the ranking to its end. There is no cap on the number of literals: each
+    formula is visited once, so a rule has at most one literal per candidate. The search is over
+    cuts only, so score (the attribution of each column) is not used. A formula with no cut satisfied by a
     train series cannot form a literal and is skipped. Returns the literals (p, s) or None."""
     lits, mask, cur = [], keep.copy(), -np.inf
     for p in range(U.shape[1]):
-        if len(lits) == cfg.n_max:
-            break
         cut, n, tp, lcb = literal_options(U[mask, p], pos[mask], grids[p], cfg)
         if len(cut) == 0:
             continue
@@ -249,7 +243,7 @@ def _explain_chunk(args) -> list[dict]:
 
 
 def rule_metrics(satisfied: np.ndarray, k: int, labels: np.ndarray, exclude: int | None = None) -> dict:
-    """TP, support, precision and coverage of a rule (or global explanation) for class k
+    """TP, support, precision and coverage of a rule for class k
     on any split, given the mask of the series satisfying it and their class indices.
     coverage = TP / number of series of class k. exclude: row of the explained series
     itself, left out."""
@@ -275,74 +269,4 @@ def to_stl(literals: list, formulas: list, sigma: np.ndarray):
         shift_atom_thresholds(phi, -s * sigma[j])
         parts.append(phi)
     return reduce(And, parts)
-
-
-def global_rules(train_rules: list[dict], X_tr_feats: np.ndarray, ref_labels: np.ndarray,
-                 cfg: RuleConfig, size=len) -> dict[int, list]:
-    """Rules of the global explanation per class, in feature space: the distinct
-    instance rules of the train series predicted as that class, then few, general ones of
-    them (select_disjuncts). Returns {k: [literals, ...]}.
-
-    Rules are distinct by the set of train series they cover, not by their literals: each
-    train series' cut grid leaves that series out, so two series can give slightly
-    different cuts for the same covered set. Of such rules the smaller one is kept, then
-    the one with more TP. A rule is selected only if it covers at least
-    ceil(cfg.min_new_share * class size) new train series of its class (at least 1); the
-    class is w.r.t. ref_labels, the train class indices of the instance rules.
-    size: size of a rule from its literals, the tie-break here and in select_disjuncts;
-    called only on ties. Default: the number of literals (global_explanations passes the
-    node count of the STL formula)."""
-    out: dict[int, dict] = {}
-    for r in train_rules:
-        if r["literals"]:
-            key = covered(r["literals"], X_tr_feats).tobytes()
-            cur = out.setdefault(r["k"], {}).get(key)
-            if cur is None or (size(r["literals"]), -r["tp"]) < (size(cur["literals"]), -cur["tp"]):
-                out[r["k"]][key] = r
-    rules = {k: [r["literals"] for r in v.values()] for k, v in out.items()}
-    if cfg.min_new_share is None:
-        return rules
-    return {k: select_disjuncts(R, X_tr_feats, ref_labels == k,
-                                max(1, int(np.ceil(cfg.min_new_share * (ref_labels == k).sum()))),
-                                size=size)
-            for k, R in rules.items()}
-
-
-def select_disjuncts(rules: list, X_tr_feats: np.ndarray | None, pos: np.ndarray, min_new: int,
-                     masks: list | None = None, size=len) -> list:
-    """Greedy cover of the train series of the class (pos) by few, general rules: add the
-    rule satisfied by the most positives not yet covered (ties: fewer false positives,
-    then smaller size(rule), then the earlier one), and stop when the best one adds fewer
-    than min_new new positives. size is called only on rules tied on both counts.
-    Every disjunct can bring false positives on new series, while the true positives of
-    the rules mostly overlap, so a rule covering almost nothing new is not worth it.
-    masks: the train series satisfying each rule, for rules that are not literals of
-    X_tr_feats (e.g. another explainer's); rules[i] is then only passed to size."""
-    if masks is None:
-        masks = [covered(lits, X_tr_feats) for lits in rules]
-    done = np.zeros(len(pos), dtype=bool)
-    left, chosen = list(range(len(rules))), []
-    while left:
-        gain = {i: (int((masks[i] & pos & ~done).sum()), -int((masks[i] & ~pos).sum())) for i in left}
-        top = max(gain.values())
-        if top[0] < max(min_new, 1):
-            break
-        best = min((i for i in left if gain[i] == top), key=lambda i: size(rules[i]))
-        chosen.append(best)
-        left.remove(best)
-        done |= masks[best]
-    return [rules[i] for i in chosen]
-
-
-def global_explanations(train_rules: list[dict], X_tr_feats: np.ndarray, ref_labels: np.ndarray,
-                        formulas: list, sigma: np.ndarray, cfg: RuleConfig) -> dict[int, list]:
-    """Global explanation per class: {k: [STL formula, ...]}, the OR of the listed rules
-    (global_rules), each as its STL formula (to_stl). Ties in global_rules are broken by the
-    node count (F0.formula_size) of that formula. The rules of a class cover different sets
-    of train series, so their formulae are all different."""
-    def size(lits):
-        return F0.formula_size(to_stl(lits, formulas, sigma))
-
-    return {k: [to_stl(lits, formulas, sigma) for lits in R]
-            for k, R in global_rules(train_rules, X_tr_feats, ref_labels, cfg, size=size).items()}
 

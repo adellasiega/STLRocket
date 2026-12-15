@@ -1,6 +1,8 @@
 notes/
 CLAUDE.md
 env/
+# third-party code installed by scripts (scripts/setup_bustle.sh)
+external/
 .venv/
 *.swp
 

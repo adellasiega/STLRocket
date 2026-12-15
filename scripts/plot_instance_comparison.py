@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """
-Plots the comparison of scripts/run_instance_comparison.py (STLRocket instance and global
-explanations against other explainers of the same classifier and features).
+Plots the comparison of scripts/run_instance_comparison.py (STLRocket instance explanations
+against other explainers of the same classifier and features).
 
     python scripts/plot_instance_comparison.py [--res_dir results/instance_comparison]
                                                [--out_dir results/figures] [--exclude DATASET ...]
@@ -16,8 +16,7 @@ other test series satisfies has undefined precision and is left out of its mean)
   lore     every method on the test series LORE explained (it may be capped or time out)
   anchors  every method on the test series Anchors explained within its timeout
 LORE and Anchors enter only on datasets where they explained at least --min_share of the series
-they attempted. Global explanations: F1 on test (mean over classes), number of rules and of
-literals of the greedy cover of each instance method (subset "all") and of the surrogates.
+they attempted.
 Writes:
   instance_precision_coverage  (PDF, PNG) test precision against test coverage of the instance
                                explanations, one point per dataset and method, each method on
@@ -28,8 +27,6 @@ Writes:
                                datasets with a result and, per metric, the mean over
                                datasets (the two-sided Wilcoxon signed-rank p-value
                                of STLRocket against each method is only printed)
-  global_summary.tex           the same for the global explanations, built from every explained
-                               train series and from those LORE and Anchors attempted
 and prints how often the precision claims of Anchors and AXp hold on test.
 """
 from __future__ import annotations
@@ -51,23 +48,19 @@ from plot_comparison import INK_2, style_axis  # also sets the paper's rcParams
 # method -> (label, color, marker)
 METHOD_STYLE = {"stlrocket": ("STLRocket", "#2a78d6", "o"), "axp": ("AXp", "#3a9e5c", "^"),
                 "iaxp": ("Inflated AXp", "#8bc34a", "v"), "piaxp": ("Prob. inflated AXp", "#c0ca33", "<"),
-                "lore": ("LORE", "#9c27b0", "D"),
-                "anchors": ("Anchors", "#eb6834", "s"), "tree": ("Surrogate tree", "#795548", "P"),
-                "ripper": ("RIPPER", "#607d8b", "X")}
+                "lore": ("LORE", "#9c27b0", "D"), "lux": ("LUX", "#795548", "P"),
+                "anchors": ("Anchors", "#eb6834", "s")}
 # short labels for the columns of the per-dataset table
-SHORT = {"stlrocket": "Ours", "axp": "AXp", "iaxp": "IAXp", "piaxp": "PIAXp", "lore": "LORE", "anchors": "Anch."}
-INSTANCE = ("stlrocket", "axp", "iaxp", "piaxp", "lore", "anchors")
-SAMPLED = ("lore", "anchors")
+SHORT = {"stlrocket": "Ours", "axp": "AXp", "iaxp": "IAXp", "piaxp": "PIAXp", "lore": "LORE", "lux": "LUX", "anchors": "Anch."}
+INSTANCE = ("stlrocket", "axp", "iaxp", "piaxp", "lore", "lux", "anchors")
+SAMPLED = ("lore", "lux", "anchors")
 METRICS = [("precision", "Precision", "{:.3f}"), ("coverage", "Coverage", "{:.3f}"),
            ("length", "Length", "{:.2f}"), ("found", "Found", "{:.2f}"), ("time_s", "Time (s)", "{:.2g}")]
-GLOBAL_METRICS = [("f1", "$F_1$", "{:.3f}"), ("n_rules", "Rules", "{:.1f}"), ("length", "Literals", "{:.1f}")]
-GLOBAL_LABEL = {"all": "All datasets", "lore": "Datasets on which LORE ran",
-                "anchors": "Datasets on which Anchors ran"}
 SUBSET_LABEL = {"all": "All test series", "lore": "Test series explained by LORE",
-                "anchors": "Test series explained by Anchors"}
+                "lux": "Test series explained by LUX", "anchors": "Test series explained by Anchors"}
 
 
-def load(res_dir: Path, exclude: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+def load(res_dir: Path, exclude: list[str]) -> pd.DataFrame:
     """Results of the complete runs (with a .done.json) with a non-empty model, of the datasets
     not in exclude."""
     done = [json.loads(f.read_text()) for f in sorted(res_dir.glob("*.done.json"))]
@@ -89,10 +82,10 @@ def load(res_dir: Path, exclude: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]
         return pd.concat([pd.read_csv(f).assign(dataset=name(f)[0], run=name(f)[1])
                           for f in files if name(f) in ok], ignore_index=True)
 
-    return read("*.instances.csv.gz"), read("*.global.csv")
+    return read("*.instances.csv.gz")
 
 
-def complete_only(inst: pd.DataFrame, glob: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def complete_only(inst: pd.DataFrame) -> pd.DataFrame:
     """Drop the (dataset, method) pairs that lack some complete run of the dataset (a method
     added to complete runs with run_instance_comparison.py --add, still running), so that every
     method is averaged over the same runs of a dataset."""
@@ -102,8 +95,7 @@ def complete_only(inst: pd.DataFrame, glob: pd.DataFrame) -> tuple[pd.DataFrame,
     if partial:
         print("methods without every run of a dataset, left out there: "
               + ", ".join(f"{m} on {d} ({have[(d, m)]}/{runs[d]})" for d, m in partial))
-    drop = lambda df: df[~pd.MultiIndex.from_frame(df[["dataset", "method"]]).isin(partial)]
-    return drop(inst), drop(glob)
+    return inst[~pd.MultiIndex.from_frame(inst[["dataset", "method"]]).isin(partial)]
 
 
 def full_coverage(p: pd.DataFrame, block: str) -> pd.DataFrame:
@@ -145,24 +137,13 @@ def per_dataset(inst: pd.DataFrame, subset: str, share: pd.DataFrame, min_share:
     d, meth = m.index.get_level_values("dataset"), m.index.get_level_values("method")
     if subset == "all":
         return m[~meth.isin(SAMPLED)]
-    # a sampled method enters only where it explained enough of what it attempted
-    good = lambda name: share[name][share[name] >= min_share].index if name in share else []
-    keep = d.isin(good(subset)) & (~meth.isin(SAMPLED) | (meth == subset) | d.isin(good("lore" if subset == "anchors" else "anchors")))
+    # a sampled method enters only where it explained enough of what it attempted: the block is
+    # over the datasets where the subset's method did, and every other sampled method enters only
+    # on those of them where it did too
+    good = lambda name: set(share[name][share[name] >= min_share].index) if name in share else set()
+    keep = d.isin(good(subset)) & np.array([mt not in SAMPLED or mt == subset or ds in good(mt)
+                                            for ds, mt in zip(d, meth)], dtype=bool)
     return m[keep]
-
-
-def global_per_dataset(glob: pd.DataFrame, subset: str) -> pd.DataFrame:
-    """(dataset, method) x global metrics, mean over runs and classes. subset "all": the instance
-    methods from every explained train series, without the sampled ones; otherwise every instance
-    method from the train series the subset's method attempted, on the datasets where it ran, and
-    the surrogates (always trained on every train series) on the same datasets."""
-    if subset == "all":
-        g = glob[(glob.subset == "all") & ~glob.method.isin(SAMPLED)]
-    else:
-        ran = glob[glob.method == subset].dataset.unique()
-        g = glob[glob.dataset.isin(ran) & ((glob.subset == subset) | glob.method.isin(["tree", "ripper"]))]
-    g = g.groupby(["dataset", "run", "method"])[["f1", "n_rules", "length"]].mean()
-    return g.groupby(["dataset", "method"]).mean()
 
 
 def plot_precision_coverage(p: pd.DataFrame):
@@ -269,32 +250,34 @@ def claims(inst: pd.DataFrame, threshold: float):
     if len(lo):
         print(f"LORE: mean fidelity on its neighbourhood {lo.fidelity.mean():.3f}, mean test precision "
               f"{lo.precision_test.mean():.3f}; rule class = model class for {(lo.rule_class == lo.k).mean():.1%}")
+    lx = d[d.method == "lux"]
+    if len(lx):
+        print(f"LUX: mean confidence of its leaf {lx.est_precision.mean():.3f}, mean test precision "
+              f"{lx.precision_test.mean():.3f}; rule class = model class for {(lx.rule_class == lx.k).mean():.1%}")
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--res_dir", default="results/instance_comparison")
+    ap.add_argument("--res_dir", default="results/local_comparison_v2")
     ap.add_argument("--out_dir", default="results/figures")
     ap.add_argument("--threshold", type=float, default=0.95, help="Anchors precision threshold of the runs")
     ap.add_argument("--min_share", type=float, default=0.5,
-                    help="LORE, Anchors enter a comparison on datasets where they explained this share of "
+                    help="LORE, LUX, Anchors enter a comparison on datasets where they explained this share of "
                          "the series they attempted")
     ap.add_argument("--exclude", nargs="*", default=[], help="datasets left out")
     args = ap.parse_args()
     res_dir, out_dir = Path(args.res_dir), Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    inst, glob = load(res_dir, args.exclude)
-    inst, glob = complete_only(inst, glob)
+    inst = complete_only(load(res_dir, args.exclude))
     print(inst.groupby(["dataset", "method"]).run.nunique().unstack().to_string())
     share = done_share(inst)
     print("share of attempted test series explained:\n" + share.round(2).to_string())
     methods = [m for m in INSTANCE if (inst.method == m).any()]
-    blocks = {SUBSET_LABEL[s]: per_dataset(inst, s, share, args.min_share)
-              for s in ("all",) + tuple(m for m in SAMPLED if m in methods)}
+    explained = [m for m in SAMPLED if m in methods and ((inst.method == m) & (inst.status == "ok")).any()]
+    blocks = {SUBSET_LABEL[s]: per_dataset(inst, s, share, args.min_share) for s in ("all", *explained)}
 
-    own = [per_dataset(inst, m, share, 0.0).xs(m, level="method", drop_level=False)
-           for m in SAMPLED if m in methods]
+    own = [per_dataset(inst, m, share, 0.0).xs(m, level="method", drop_level=False) for m in explained]
     by_method = pd.concat([blocks[SUBSET_LABEL["all"]]] + own).sort_index()
     fig = plot_precision_coverage(by_method)
     for ext in ("pdf", "png"):
@@ -305,11 +288,6 @@ def main():
     blocks[all_label] = full_coverage(blocks[all_label], all_label)
     write_summary(blocks, METRICS, methods, out_dir / "instance_summary.tex")
 
-    g_methods = [m for m in METHOD_STYLE if (glob.method == m).any()]
-    g_blocks = {GLOBAL_LABEL[s]: global_per_dataset(glob, s)
-                for s in ("all",) + tuple(m for m in SAMPLED if m in g_methods)}
-    g_blocks[GLOBAL_LABEL["all"]] = full_coverage(g_blocks[GLOBAL_LABEL["all"]], GLOBAL_LABEL["all"])
-    write_summary(g_blocks, GLOBAL_METRICS, g_methods, out_dir / "global_summary.tex")
     claims(inst, args.threshold)
 
 
