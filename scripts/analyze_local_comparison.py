@@ -85,18 +85,16 @@ def read_dir(d: Path) -> tuple[pd.DataFrame, dict]:
 def load(dirs: list[Path]) -> pd.DataFrame:
     """Rows of all dirs, on (dataset, run) pairs complete in the first dir. A run whose model
     differs between dirs is an error (same seed, so it cannot happen unless the code changed).
-    A method present in several dirs (ours runs in every array) is kept from the first."""
+    A method present in several dirs for the same run (ours runs in every array) is kept from the
+    first of them."""
     data, models = zip(*(read_dir(d) for d in dirs))
     for d, m in zip(dirs[1:], models[1:]):
         bad = [k for k in m if k in models[0] and m[k] != models[0][k]]
         if bad:
             raise SystemExit(f"{d}: models differ from {dirs[0]} on {bad[:5]}")
-    seen, parts = set(), []
-    for x in data:
-        x = x[~x.method.isin(seen)]
-        seen |= set(x.method)
-        parts.append(x)
-    x = pd.concat(parts, ignore_index=True)
+    x = pd.concat([x.assign(_dir=k) for k, x in enumerate(data)], ignore_index=True)
+    first_dir = x.groupby(["dataset", "run", "method"])._dir.transform("min")
+    x = x[x._dir == first_dir].drop(columns="_dir")
     first = set(models[0])
     x = x[[k in first for k in zip(x.dataset, x.run)]].copy()
     x["family"] = x.method.str.split("@").str[0]

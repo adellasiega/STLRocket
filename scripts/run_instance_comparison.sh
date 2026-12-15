@@ -24,6 +24,8 @@
 #   SKIP="piaxp anchors" OUT=results/local_v3/sweep_lux PR_SWEEP=1 bash scripts/run_instance_comparison.sh
 #                                         # override the skipped methods and the output folder
 #                                         # (here LUX alone, plus ours, which always runs)
+#   CUT_POINT=0 SKIP="lore lux anchors" OUT=results/local_pilot/cut0 bash scripts/run_instance_comparison.sh
+#                                         # another cut point of the classifier (needs OUT)
 #   PIAXP_SWEEP=1 bash scripts/run_instance_comparison.sh  # ours and PIAXp at each of PIAXP_DELTAS,
 #                                         # into results/piaxp_sweep (scripts/analyze_piaxp_sweep.py)
 #   PR_SWEEP=1 bash scripts/run_instance_comparison.sh     # ours over alpha, PIAXp over delta, Anchors
@@ -75,7 +77,7 @@ RUNS=(${RUNS:-0 1 2 3 4 5 6 7 8 9})
 DEPTH=2
 N_FORMULAS=10000
 CV=3
-CUT_POINT=1.0
+CUT_POINT="${CUT_POINT:-1.0}"   # environment override, e.g. CUT_POINT=0 (needs OUT: see below)
 BASE_SEED=0
 
 # Explanations: ours with the defaults of stlrocket.instance_rules.RuleConfig, Anchors with
@@ -107,6 +109,11 @@ if [[ -n "$PR_SWEEP" ]]; then
 fi
 SKIP="${SKIP-$SKIP_DEFAULT}"   # SKIP from the environment overrides (SKIP="" runs every method)
 [[ -n "$OUT" ]] && OUT_DIR="${PROJECT_DIR}/${OUT}"   # OUT: output folder relative to PROJECT_DIR
+# another cut point is another model: never into the default folders (cut point 1)
+if [[ "$CUT_POINT" != "1.0" && "$CUT_POINT" != "1" && -z "$OUT" ]]; then
+    echo "CUT_POINT=$CUT_POINT needs its own OUT folder" >&2
+    exit 1
+fi
 
 MAX_ARRAY_SIZE=1001   # cluster's MaxArraySize: task ids must be < this
 # ===========================================================================
@@ -143,7 +150,7 @@ if [[ -z "$SLURM_ARRAY_TASK_ID" ]]; then
     fi
     mkdir -p logs/slurm "$OUT_DIR"
     # The task list depends on ONLY and RUNS: pass them to the tasks.
-    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",ADD="$ADD",PIAXP_SWEEP="$PIAXP_SWEEP",PR_SWEEP="$PR_SWEEP",SKIP="$SKIP",OUT="$OUT" --array=0-$(( N_TASKS - 1 )) "$0"
+    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",ADD="$ADD",PIAXP_SWEEP="$PIAXP_SWEEP",PR_SWEEP="$PR_SWEEP",SKIP="$SKIP",OUT="$OUT",CUT_POINT="$CUT_POINT" --array=0-$(( N_TASKS - 1 )) "$0"
     exit $?
 fi
 
