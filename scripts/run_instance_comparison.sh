@@ -8,25 +8,33 @@
 
 # STLRocket instance explanations against AXp, inflated AXp, probabilistic inflated AXp, LORE,
 # LUX and Anchors (scripts/run_instance_comparison.py), with no cap on the rule length, as a
-# SLURM array. Needs in the venv: pip install --no-deps anchor-exp lime lux-explainer &&
+# SLURM array. The local-explanation experiment is two arrays on the same models and the same
+# MAX_EXPLAINED test series per run (every method explains all of them):
+#   bash scripts/run_instance_comparison.sh            # fixed: ours, AXp, IAXp, LORE -> results/local_v3/fixed
+#   PR_SWEEP=1 bash scripts/run_instance_comparison.sh # sweep: ours over alpha, PIAXp over delta,
+#                                                      # Anchors over tau, LUX over depth -> results/local_v3/sweep
+# (scripts/analyze_local_comparison.py reads both). Needs in the venv: pip install --no-deps anchor-exp lime lux-explainer &&
 # pip install lore-sa imbalanced-learn gower-multiprocessing numdifftools shap
 #
 # Usage, from PROJECT_DIR:
-#   bash scripts/run_instance_comparison.sh              # every method, dataset and run
+#   bash scripts/run_instance_comparison.sh              # fixed array, every dataset and run
 #   DRY_RUN=1 bash scripts/run_instance_comparison.sh    # print every task's command, submit nothing
 #   ONLY=BasicMotions RUNS="0" bash scripts/run_instance_comparison.sh   # smoke test
 #   ADD=piaxp bash scripts/run_instance_comparison.sh    # add a method to complete runs
+#   SKIP="piaxp anchors" OUT=results/local_v3/sweep_lux PR_SWEEP=1 bash scripts/run_instance_comparison.sh
+#                                         # override the skipped methods and the output folder
+#                                         # (here LUX alone, plus ours, which always runs)
 #   PIAXP_SWEEP=1 bash scripts/run_instance_comparison.sh  # ours and PIAXp at each of PIAXP_DELTAS,
 #                                         # into results/piaxp_sweep (scripts/analyze_piaxp_sweep.py)
 #   PR_SWEEP=1 bash scripts/run_instance_comparison.sh     # ours over alpha, PIAXp over delta, Anchors
 #                                         # over tau, LUX over its depth, test series only, into
-#                                         # results/pr_sweep_v2 (scripts/plot_pr_sweep.py)
+#                                         # results/local_v3/sweep (scripts/plot_pr_sweep.py)
 #
 # Each array task runs one (dataset, run); results go to OUT_DIR/<dataset>_run<r>.*.
 # A run whose .done.json exists is skipped, so resubmitting the array only redoes
 # unfinished runs. seed = BASE_SEED + run (same model as scripts/run_explanations.sh).
-# Every method explains the same MAX_EXPLAINED series of each split (all, if fewer); LORE, LUX and
-# Anchors only the first SAMPLED_MAX_EXPLAINED of them (10 x 10 runs = 100 per dataset). LORE, LUX and
+# Every method explains the same MAX_EXPLAINED series of each split (all, if fewer); if
+# SAMPLED_MAX_EXPLAINED is set, LORE, LUX and Anchors only the first that many of them. LORE, LUX and
 # Anchors run in one process per CPU; per series LORE takes about 8 s with 22 selected formulae,
 # 90 s with 500 and 1000 s with 2000, LUX 0.5 s with 22 and 51 s with 321, and Anchors grows about
 # as the square of the number of selected formulae (4 s with 17, 114 s with 73; measured with at
@@ -42,9 +50,9 @@
 # ============================== configuration ==============================
 PROJECT_DIR="/share/ai-lab/adsiega/STLRocket"
 VENV="/share/ai-lab/adsiega/STLRocket/env"
-# local_comparison/ and pr_sweep/: LORE, LUX and Anchors on all 100 series per run, before the
-# timeout fix (about a third of the runs crashed)
-OUT_DIR="${PROJECT_DIR}/results/local_comparison_v2"
+# local_comparison/ and pr_sweep/: before the timeout fix (about a third of the runs crashed);
+# *_v2/: LORE, LUX and Anchors on only 10 of the 100 series per run (superseded by local_v3/)
+OUT_DIR="${PROJECT_DIR}/results/local_v3/fixed"
 PIAXP_DELTAS="0.95"
 if [[ -n "$PIAXP_SWEEP" ]]; then   # same models and series; only ours and PIAXp, at several deltas
     OUT_DIR="${PROJECT_DIR}/results/piaxp_sweep"
@@ -58,8 +66,8 @@ DATASETS=(
     Handwriting Heartbeat Libras LSST MotorImagery NATOPS PEMS-SF PenDigits PhonemeSpectra
     RacketSports SelfRegulationSCP1 SelfRegulationSCP2 StandWalkJump UWaveGestureLibrary
 )
-SKIP=""
-[[ -n "$PIAXP_SWEEP" ]] && SKIP="axp iaxp lore lux anchors"
+SKIP_DEFAULT="piaxp lux anchors"   # fixed array: those three run in the sweep (their defaults included)
+[[ -n "$PIAXP_SWEEP" ]] && SKIP_DEFAULT="axp iaxp lore lux anchors"
 RUNS=(${RUNS:-0 1 2 3 4 5 6 7 8 9})
 [[ -n "$ONLY" ]] && DATASETS=($ONLY)
 
@@ -75,7 +83,7 @@ BASE_SEED=0
 # lore_sa.TabularGeneticGeneratorLore. No method has a cap on the length of its explanation:
 # each stops by its own rule
 MAX_EXPLAINED=100          # series per split
-SAMPLED_MAX_EXPLAINED=10   # of those, series explained by LORE, LUX and Anchors (the slow ones)
+SAMPLED_MAX_EXPLAINED=""   # if set: of those, series explained by LORE, LUX and Anchors (empty: all)
 CONFIDENCE=0.95
 ANCHOR_THRESHOLD=0.95
 ANCHOR_TIMEOUT=300         # seconds per series
@@ -90,13 +98,15 @@ LUX_MAX_DEPTH="inf"        # depth of LUX's tree (inf: no limit, its default)
 # and test series; Anchors' delta and epsilon stay at the library defaults. Every LUX depth is a
 # full LUX run: about 5x the time of LUX alone.
 if [[ -n "$PR_SWEEP" ]]; then
-    OUT_DIR="${PROJECT_DIR}/results/pr_sweep_v2"
+    OUT_DIR="${PROJECT_DIR}/results/local_v3/sweep"
     CONFIDENCE="0.5 0.7 0.8 0.9 0.95 0.99 0.999"
     PIAXP_DELTAS="0.5 0.6 0.7 0.8 0.85 0.9 0.95"
     ANCHOR_THRESHOLD="$PIAXP_DELTAS"
     LUX_MAX_DEPTH="1 2 3 5 inf"
-    SKIP="axp iaxp lore"
+    SKIP_DEFAULT="axp iaxp lore"
 fi
+SKIP="${SKIP-$SKIP_DEFAULT}"   # SKIP from the environment overrides (SKIP="" runs every method)
+[[ -n "$OUT" ]] && OUT_DIR="${PROJECT_DIR}/${OUT}"   # OUT: output folder relative to PROJECT_DIR
 
 MAX_ARRAY_SIZE=1001   # cluster's MaxArraySize: task ids must be < this
 # ===========================================================================
@@ -115,7 +125,7 @@ task_command() {  # $1 = task id -> prints the python command
         --confidence $CONFIDENCE \
         --anchor_threshold $ANCHOR_THRESHOLD --anchor_timeout "$ANCHOR_TIMEOUT" \
         --lore_timeout "$LORE_TIMEOUT" --lux_max_depth $LUX_MAX_DEPTH --max_timeouts "$MAX_TIMEOUTS" --anchor_mem_gb "$ANCHOR_MEM_GB" \
-        --max_explained "$MAX_EXPLAINED" --sampled_max_explained "$SAMPLED_MAX_EXPLAINED" --piaxp_delta $PIAXP_DELTAS --splits $SPLITS \
+        --max_explained "$MAX_EXPLAINED" $([[ -n "$SAMPLED_MAX_EXPLAINED" ]] && echo --sampled_max_explained "$SAMPLED_MAX_EXPLAINED") --piaxp_delta $PIAXP_DELTAS --splits $SPLITS \
         $([[ -n "$SKIP" ]] && echo --skip $SKIP) \
         $([[ -n "$ADD" ]] && echo --add $ADD) \
         --out_dir "$OUT_DIR"
@@ -133,7 +143,7 @@ if [[ -z "$SLURM_ARRAY_TASK_ID" ]]; then
     fi
     mkdir -p logs/slurm "$OUT_DIR"
     # The task list depends on ONLY and RUNS: pass them to the tasks.
-    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",ADD="$ADD",PIAXP_SWEEP="$PIAXP_SWEEP",PR_SWEEP="$PR_SWEEP" --array=0-$(( N_TASKS - 1 )) "$0"
+    sbatch --export=ALL,ONLY="$ONLY",RUNS="${RUNS[*]}",ADD="$ADD",PIAXP_SWEEP="$PIAXP_SWEEP",PR_SWEEP="$PR_SWEEP",SKIP="$SKIP",OUT="$OUT" --array=0-$(( N_TASKS - 1 )) "$0"
     exit $?
 fi
 

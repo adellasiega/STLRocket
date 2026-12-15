@@ -20,7 +20,7 @@ models); the others are listed and appear in the per-dataset figure. Written to 
                           length (literals). Mean over the common datasets.
   pr_sweep_datasets.pdf/.png  panel (a) for every dataset
 
-    python scripts/plot_pr_sweep.py [--in_dir results/pr_sweep_v2] [--out_dir results/figures]
+    python scripts/plot_pr_sweep.py [--in_dir results/local_v3/sweep] [--out_dir results/figures]
 """
 from __future__ import annotations
 
@@ -200,8 +200,11 @@ def plot_datasets(p: pd.DataFrame):
         ax.tick_params(labelsize=7)
     for ax in list(axes.flat)[len(ds):]:
         ax.axis("off")
-    handles, labels = axes.flat[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="outside lower center", ncols=3)
+    # one entry per method present in any panel (the first panel may lack one, e.g. Anchors)
+    present = [fam for fam in METHODS if (p.family == fam).any()]
+    handles = [plt.Line2D([], [], color=METHODS[f][2], marker=METHODS[f][3], markersize=6,
+                          markeredgecolor=INK, markeredgewidth=0.4, linewidth=1.0) for f in present]
+    fig.legend(handles, [METHODS[f][0] for f in present], loc="outside lower center", ncols=len(present))
     fig.supxlabel("Test coverage", fontsize=9)
     fig.supylabel("Test precision", fontsize=9)
     return fig
@@ -209,7 +212,7 @@ def plot_datasets(p: pd.DataFrame):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--in_dir", type=Path, default=Path("results/pr_sweep_v2"))
+    ap.add_argument("--in_dir", type=Path, default=Path("results/local_v3/sweep"))
     ap.add_argument("--out_dir", type=Path, default=Path("results/figures"))
     ap.add_argument("--families", nargs="+", choices=list(METHODS), default=list(METHODS),
                     help="methods to plot (default: all present)")
