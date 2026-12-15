@@ -46,13 +46,7 @@ Methods (METHODS):
                      zero-padded to 9 (ROCKET_MIN_LENGTH)
   quant              aeon QUANTClassifier, default parameters (quantiles of dyadic intervals,
                      extra trees; one core, aeon exposes no n_jobs)
-  drcif              aeon DrCIFClassifier, default parameters (200 interval trees on catch22 and
-                     summary features of the series, its first difference and periodogram)
   rdst               aeon RDSTClassifier, default parameters (10000 random dilated shapelets, ridge)
-  dtw_d              1-NN with dependent DTW (one warping path for all channels, as DTW_D in the
-                     bake off of Ruiz et al. 2021), full window: aeon
-                     KNeighborsTimeSeriesClassifier(distance="dtw", n_neighbors=1); not predicted
-                     on train (each series is its own neighbour), so bacc_train and acc_train are null
   tlinet             TLINet, after Li, Cai, Vasile and Tron 2023 (baselines.classification.tlinet): STL formula
                      learned end to end by gradient descent, 3 predicates per variable, one-vs-rest
                      with class-balanced hinge, prediction by the authors' evaluation of the hard
@@ -67,14 +61,6 @@ Methods (METHODS):
                      of largest robustness (two classes: one formula for class 1); its default
                      settings (--roge_ng generations), population capped at --roge_ne_max by
                      sampling the templates; no CV (no capacity hyperparameter)
-  bustle             BUSTLE, after Pigozzi, Medvet and Nenzi 2024 (baselines.classification.bustle, the
-                     authors' Java code unchanged, installed by scripts/setup_bustle.sh): one STL formula
-                     per binary problem by grammar-guided GP on the structure with a GP-based local
-                     search of the parameters (its Main: population 500, 50 generations), one-vs-rest
-                     as roge; series min-max scaled with the train bounds; each binary run stops at the
-                     first generation past --bustle_time_limit seconds (the generations reached are
-                     recorded); models run --bustle_parallel at a time, each on n_jobs / that threads;
-                     no CV
 
 Written to OUT_DIR/<dataset>/run<r>/:
   <method>.json      balanced accuracy and accuracy on train and test, fit and predict times,
@@ -91,8 +77,6 @@ Written to OUT_DIR/<dataset>/run<r>/:
                      time parameters, threshold) and weighted class counts
   tlinet_formulas.json  the STL formula of every TLINet model (one per class, or one for class
                      1 with two classes), with its size and the configuration
-  bustle_formulas.json  the STL formula of every BUSTLE model, with its G, size, seed, generations
-                     reached, fit time and per-generation log, and the min-max bounds
   roge_formulas.json the shifted STL formula of every ROGE model (one per class, or one for class
                      1 with two classes), with the formula before the shift, its G, size, seed
                      and the per-generation history
@@ -130,11 +114,10 @@ ROCKET_MIN_LENGTH = 9   # shortest series MiniRocket accepts
 # accepts 9 time steps but then fails ("unable to broadcast"), so it needs 10
 MULTIROCKET_MIN_LENGTH = 10
 METHODS = ("stlrocket", "stl_tree", "stl_ridge", "minirocket", "multirockethydra", "mrseql", "minirocket_lasso",
-           "bombara", "catch22", "rocket", "quant", "drcif", "rdst", "dtw_d", "tlinet", "roge", "bustle")
+           "bombara", "catch22", "rocket", "quant", "rdst", "tlinet", "roge")
 # settings of the experiments each method depends on, recorded in its json
 LASSO_SETTINGS = {"stlrocket": ("depth", "n_formulas", "cv", "cut_point"), "stl_tree": ("depth", "n_formulas", "cv"),
-                  "minirocket_lasso": ("cv", "cut_point"), "bombara": ("cv", "pso_particles", "pso_iter"), "tlinet": ("cv", "tlinet_epochs"), "roge": ("roge_ng", "roge_ne_max"),
-                  "bustle": ("bustle_time_limit", "bustle_generations", "bustle_parallel")}
+                  "minirocket_lasso": ("cv", "cut_point"), "bombara": ("cv", "pso_particles", "pso_iter"), "tlinet": ("cv", "tlinet_epochs"), "roge": ("roge_ng", "roge_ne_max")}
 
 
 def log(msg: str) -> None:
@@ -277,27 +260,6 @@ def run_roge(ctx) -> dict:
             "options": dataclasses.asdict(opts)}
 
 
-def run_bustle(ctx) -> dict:
-    from baselines.classification import bustle
-    args, X_tr, y_tr, X_te = ctx["args"], ctx["X_tr"], ctx["y_tr"], ctx["X_te"]
-    opts = bustle.BUSTLEOptions(generations=args.bustle_generations, time_limit_s=args.bustle_time_limit)
-    t = time.perf_counter()
-    clf = bustle.BUSTLEClassifier(opts, ctx["seed"], ctx["n_jobs"], args.bustle_parallel).fit(X_tr, y_tr, X_te)
-    fit_s = time.perf_counter() - t
-    (ctx["out"] / "bustle_formulas.json").write_text(json.dumps(clf.to_json(), indent=1))
-    t = time.perf_counter()
-    p_te = clf.predict(X_te)   # the robustness was computed in fit
-    predict_s = time.perf_counter() - t
-    sizes = clf.formula_sizes()
-    gens = [m["generations"] for m in clf.models_]
-    return {**scores(y_tr, clf.predict(X_tr), ctx["y_te"], p_te),
-            "fit_s": fit_s, "predict_s": predict_s, "formula_size": int(sum(sizes)),
-            "class_formula_sizes": sizes, "G": [m["G"] for m in clf.models_],
-            "model_fit_s": [m["fit_s"] for m in clf.models_], "generations": gens,
-            "complete": all(g >= opts.generations for g in gens), "n_parallel": clf.n_parallel_,
-            "threads": clf.threads_, "options": dataclasses.asdict(opts)}
-
-
 def run_stl_ridge(ctx) -> dict:
     from sklearn.linear_model import RidgeClassifierCV
     from sklearn.pipeline import make_pipeline
@@ -368,31 +330,9 @@ def make_quant(ctx):
     return QUANTClassifier(random_state=ctx["seed"]), {}
 
 
-def make_drcif(ctx):
-    from aeon.classification.interval_based import DrCIFClassifier
-    return DrCIFClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
-
-
 def make_rdst(ctx):
     from aeon.classification.shapelet_based import RDSTClassifier
     return RDSTClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
-
-
-def run_dtw_d(ctx) -> dict:
-    """1-NN DTW_D, full window. Not predicted on train: every train series is its own nearest
-    neighbour at distance 0, so the train score is trivially 1 and would cost N_tr^2 DTWs."""
-    from aeon.classification.distance_based import KNeighborsTimeSeriesClassifier
-    clf = KNeighborsTimeSeriesClassifier(n_neighbors=1, distance="dtw", n_jobs=ctx["n_jobs"])
-    t = time.perf_counter()
-    clf.fit(ctx["X_tr"], ctx["y_tr"])
-    fit_s = time.perf_counter() - t
-    t = time.perf_counter()
-    p_te = clf.predict(ctx["X_te"])
-    predict_s = time.perf_counter() - t
-    return {"bacc_train": None, "acc_train": None,
-            "bacc_test": float(balanced_accuracy_score(ctx["y_te"], p_te)),
-            "acc_test": float(np.mean(np.asarray(ctx["y_te"]) == np.asarray(p_te))),
-            "fit_s": fit_s, "predict_s": predict_s, "distance": "dtw", "window": None}
 
 
 def _channel_proba(make, X_tr, y_tr, X_te):
@@ -476,13 +416,10 @@ RUNNERS = {
     "catch22": lambda ctx: run_aeon(ctx, make_catch22),
     "rocket": lambda ctx: run_aeon(ctx, make_rocket, ROCKET_MIN_LENGTH),
     "quant": lambda ctx: run_aeon(ctx, make_quant),
-    "drcif": lambda ctx: run_aeon(ctx, make_drcif),
     # RDST's numba kernels mix its float64 shapelet buffers with X and fail on float32
     "rdst": lambda ctx: run_aeon(ctx, make_rdst, dtype=np.float64),
-    "dtw_d": run_dtw_d,
     "tlinet": run_tlinet,
     "roge": run_roge,
-    "bustle": run_bustle,
 }
 
 
@@ -545,11 +482,6 @@ def main():
     p.add_argument("--roge_ng", type=int, default=3, help="roge: generations")
     p.add_argument("--roge_ne_max", type=int, default=54,
                    help="roge: population cap (templates sampled when they exceed it)")
-    p.add_argument("--bustle_time_limit", type=float, default=3600.0,
-                   help="bustle: wall seconds per binary model, checked between generations")
-    p.add_argument("--bustle_generations", type=int, default=50, help="bustle: generations (BUSTLE's Main: 50)")
-    p.add_argument("--bustle_parallel", type=int, default=None,
-                   help="bustle: models run at a time (default: as many as n_jobs allows); fewer saves memory")
     p.add_argument("--resample", action="store_true",
                    help="run r on resample r of the dataset (0: the official split) instead of the official split")
     p.add_argument("--feature_cache", default=None, help="directory where STL feature matrices are saved and reused")

@@ -19,7 +19,7 @@
 #   METHODS="mrseql" bash scripts/run_comparison.sh               # only some methods
 #   OUT_DIR=/path/to/dir bash scripts/run_comparison.sh           # another output directory
 #   RESAMPLE=1 RUNS="$(seq -s ' ' 0 29)" bash scripts/run_comparison.sh   # run r on resample r
-#   EXTRA_ARGS="--bustle_time_limit 1800" bash scripts/run_comparison.sh   # more options of run_comparison.py
+#   EXTRA_ARGS="--device cuda" bash scripts/run_comparison.sh             # more options of run_comparison.py
 #
 # Each array task runs every method on one (dataset, run); results go to
 # OUT_DIR/<dataset>/run<r>/<method>.json. Methods whose json exists are skipped, so

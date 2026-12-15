@@ -53,9 +53,7 @@ METHOD_STYLE = {
     "catch22": ("catch22", "#7f7f7f", "h"),
     "rocket": ("ROCKET", "#17becf", "<"),
     "quant": ("QUANT", "#bcbd22", ">"),
-    "drcif": ("DrCIF", "#4b0082", "8"),
     "rdst": ("RDST", "#d62728", "H"),
-    "dtw_d": (r"1-NN DTW$_D$", "#000080", "x"),
 }
 ALPHA = 0.05   # significance level of the tests (comparison_tests.tex) and of the CD diagram
 INK, INK_2, GRID = "#000000", "#444444", "#d9d9d9"
