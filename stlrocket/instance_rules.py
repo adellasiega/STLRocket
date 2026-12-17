@@ -18,6 +18,12 @@ that are both precise and supported by many series.
 
 The STL formula of a rule is the conjunction of its literals (to_stl), with no further
 simplification.
+
+Semantic fidelity (paper, Problem Statement) is the restriction s >= 0: every series covered by
+a literal lies on the same side of 0 as tau, i.e. agrees with tau on the satisfaction of phi_j.
+RuleConfig(semantic_fidelity=False) lifts it for the ablation: cuts may also lie below 0
+(s < e * x_j(tau) only), so a literal still holds on tau but can cover series that disagree with
+it on phi_j; the direction e stays sgn(x_j(tau)).
 """
 from __future__ import annotations
 
@@ -38,6 +44,7 @@ from .features import shift_atom_thresholds
 class RuleConfig:
     """Hyperparameters of instance rules."""
     confidence: float = 0.95             # confidence level of the Wilson lower bound
+    semantic_fidelity: bool = True       # cuts s >= 0 only (False: the ablation, any s < e x_j(tau))
 
 
 def model_logits_matrix(model) -> np.ndarray:
@@ -73,15 +80,18 @@ def candidate_scores(x: np.ndarray, W_full: np.ndarray) -> tuple[int, np.ndarray
     return k, s, J[np.argsort(-s[J], kind="stable")]
 
 
-def cuts(u: np.ndarray, u_tau: float) -> np.ndarray:
+def cuts(u: np.ndarray, u_tau: float, semantic_fidelity: bool = True) -> np.ndarray:
     """Cut grid of one literal, ascending. u: e * x_j over the (kept) train series,
     u_tau = e * x_j(tau) > 0. A cut s must satisfy 0 <= s < u_tau (consistency, and
-    covered series on the same side of 0 as tau). The covered set {u > s}
+    covered series on the same side of 0 as tau: semantic fidelity). The covered set {u > s}
     only changes when s crosses a train value, so each distinct set is represented by
     the midpoint between consecutive distinct train values, plus s = 0. Midpoints also
-    keep every train value away from the cut, so feature-space and STL evaluation agree."""
+    keep every train value away from the cut, so feature-space and STL evaluation agree.
+    semantic_fidelity=False: also the midpoints below 0 (s < u_tau only)."""
     v = np.unique(u)
     mid = (v[:-1] + v[1:]) / 2
+    if not semantic_fidelity:
+        return np.unique(np.concatenate([[0.0], mid[mid < u_tau]]))
     return np.concatenate([[0.0], mid[(mid > 0) & (mid < u_tau)]])
 
 
@@ -156,7 +166,7 @@ def explain_instance(
     eps = np.sign(x[J])
     U = X_tr_feats[:, J] * eps                    # (N, |J|): literal p holds iff U[:, p] > s
     u_tau = x[J] * eps
-    grids = [cuts(U[keep, p], u_tau[p]) for p in range(len(J))]
+    grids = [cuts(U[keep, p], u_tau[p], cfg.semantic_fidelity) for p in range(len(J))]
 
     lits = (construct or ordered_scan)(U, grids, keep, pos, score[J], cfg)
     if not lits:   # no cut of any candidate is satisfied by a train series: the top one at cut 0

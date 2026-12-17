@@ -31,6 +31,9 @@
 #   PR_SWEEP=1 bash scripts/run_instance_comparison.sh     # ours over alpha, PIAXp over delta, Anchors
 #                                         # over tau, LUX over its depth, test series only, into
 #                                         # results/local_v3/sweep (scripts/plot_pr_sweep.py)
+#   SF_ABLATION=1 bash scripts/run_instance_comparison.sh  # ours with and without semantic fidelity
+#                                         # (stlrocket_nosf) over the alphas of the sweep, same models
+#                                         # and series, into results/local_v3/nosf
 #
 # Each array task runs one (dataset, run); results go to OUT_DIR/<dataset>_run<r>.*.
 # A run whose .done.json exists is skipped, so resubmitting the array only redoes
@@ -68,8 +71,8 @@ DATASETS=(
     Handwriting Heartbeat Libras LSST MotorImagery NATOPS PEMS-SF PenDigits PhonemeSpectra
     RacketSports SelfRegulationSCP1 SelfRegulationSCP2 StandWalkJump UWaveGestureLibrary
 )
-SKIP_DEFAULT="piaxp lux anchors"   # fixed array: those three run in the sweep (their defaults included)
-[[ -n "$PIAXP_SWEEP" ]] && SKIP_DEFAULT="axp iaxp lore lux anchors"
+SKIP_DEFAULT="stlrocket_nosf piaxp lux anchors"   # fixed array: those three run in the sweep (their defaults included)
+[[ -n "$PIAXP_SWEEP" ]] && SKIP_DEFAULT="stlrocket_nosf axp iaxp lore lux anchors"
 RUNS=(${RUNS:-0 1 2 3 4 5 6 7 8 9})
 [[ -n "$ONLY" ]] && DATASETS=($ONLY)
 
@@ -105,7 +108,15 @@ if [[ -n "$PR_SWEEP" ]]; then
     PIAXP_DELTAS="0.5 0.6 0.7 0.8 0.85 0.9 0.95"
     ANCHOR_THRESHOLD="$PIAXP_DELTAS"
     LUX_MAX_DEPTH="1 2 3 5 inf"
-    SKIP_DEFAULT="axp iaxp lore"
+    SKIP_DEFAULT="stlrocket_nosf axp iaxp lore"
+fi
+# Semantic-fidelity ablation: ours with (stlrocket@<alpha>) and without (stlrocket_nosf@<alpha>) the
+# constraint s >= 0 on the cuts, on the models and test series of the other arrays (same seeds);
+# only the model is costly, the rules take milliseconds
+if [[ -n "$SF_ABLATION" ]]; then
+    OUT_DIR="${PROJECT_DIR}/results/local_v3/nosf"
+    CONFIDENCE="0.5 0.7 0.8 0.9 0.95 0.99 0.999"
+    SKIP_DEFAULT="axp iaxp piaxp lore lux anchors"
 fi
 SKIP="${SKIP-$SKIP_DEFAULT}"   # SKIP from the environment overrides (SKIP="" runs every method)
 [[ -n "$OUT" ]] && OUT_DIR="${PROJECT_DIR}/${OUT}"   # OUT: output folder relative to PROJECT_DIR

@@ -99,9 +99,47 @@ def test_ordered_rules():
         assert scan[:len(prefix)] == prefix and rules["ordered_scan"]["lcb"] >= rules["ordered_prefix"]["lcb"]
 
 
+def test_cuts_semantic_fidelity():
+    """The default grid is the same as before the semantic_fidelity flag (0 <= s < u_tau); the
+    relaxed grid adds the cuts below 0 and keeps s < u_tau, ascending."""
+    rng = np.random.default_rng(3)
+    for _ in range(50):
+        u = rng.standard_normal(60)
+        u_tau = abs(rng.standard_normal()) + 1e-3
+        v = np.unique(u)
+        mid = (v[:-1] + v[1:]) / 2
+        strict = ir.cuts(u, u_tau)
+        assert np.array_equal(strict, np.concatenate([[0.0], mid[(mid > 0) & (mid < u_tau)]]))
+        loose = ir.cuts(u, u_tau, semantic_fidelity=False)
+        assert np.all(np.diff(loose) > 0) and np.all(loose < u_tau)
+        assert set(strict.tolist()) <= set(loose.tolist())
+        assert set(loose[loose < 0].tolist()) == set(mid[mid < 0].tolist())
+
+
+def test_rules_without_semantic_fidelity():
+    """Without semantic fidelity rules still hold on their series, keep the direction
+    sgn(x_j(tau)) and exact counts, and some of them cut past 0; with it (the default) none do."""
+    rng = np.random.default_rng(4)
+    F, W, pred = random_model(rng)
+    strict, loose = ir.RuleConfig(), ir.RuleConfig(semantic_fidelity=False)
+    n_cross = 0
+    for i in range(60):
+        r = ir.explain_instance(F[i], W, F, pred, strict, exclude=i)
+        assert r == ir.explain_instance(F[i], W, F, pred, ir.RuleConfig(semantic_fidelity=True), exclude=i)
+        check_rule(r, i, F, pred, strict)
+        q = ir.explain_instance(F[i], W, F, pred, loose, exclude=i)
+        assert q["k"] == pred[i]
+        assert all(e == np.sign(F[i, j]) and e * F[i, j] > s for j, e, s in q["literals"])   # applicability
+        m = ir.rule_metrics(ir.covered(q["literals"], F), q["k"], pred, exclude=i)
+        assert (m["tp"], m["support"]) == (q["tp"], q["support"])
+        assert np.isclose(q["lcb"], ir.wilson_lower(m["tp"], m["support"], loose.confidence))
+        n_cross += sum(s < 0 for _, _, s in q["literals"])
+    assert n_cross > 0
+
+
 def test_stl_matches_literals():
     """A rule's STL formula is satisfied by the series its literals cover, on the train
-    series."""
+    series, with and without semantic fidelity (cuts past 0)."""
     rng = np.random.default_rng(2)
     X = rng.standard_normal((80, 2, 20)).cumsum(axis=2).astype(np.float32)
     cfg = ExperimentConfig(
@@ -110,9 +148,8 @@ def test_stl_matches_literals():
     formulas, F, _, sigma = build_formula_bank(X, X[:5], np.zeros(len(X), dtype=int), cfg, 0)
     W = rng.standard_normal((3, F.shape[1])) * (rng.random((3, F.shape[1])) < 0.1)
     pred = ir.predict_indices(F, W)
-    rcfg = ir.RuleConfig()
     n_rules = 0
-    for i in range(30):
+    for i, rcfg in itertools.product(range(30), (ir.RuleConfig(), ir.RuleConfig(semantic_fidelity=False))):
         lits = ir.explain_instance(F[i], W, F, pred, rcfg, exclude=i)["literals"]
         if not lits:
             continue

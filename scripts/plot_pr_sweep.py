@@ -21,6 +21,10 @@ models); the others are listed and appear in the per-dataset figure. Written to 
   pr_sweep.pdf/.png       (a) precision against coverage, one curve per method over its parameter;
                           (b) precision against mean length (literals), same curves. Mean over the common datasets.
   pr_sweep_datasets.pdf/.png  panel (a) for every dataset
+  pr_sweep_beta.pdf/.png  precision against the share of explanations with margin share beta > 0
+                          (rule_analysis.margin_share: the rule's formulae alone, the others at
+                          their mean, give the predicted class), over the explanations found with
+                          a defined beta (nan: empty rule or tied top logit). Same curves and means.
 
     python scripts/plot_pr_sweep.py [--in_dir results/local_v3/sweep [results/local_v3/sweep_lux]]
                                     [--out_dir results/figures]
@@ -119,12 +123,14 @@ def points(d: pd.DataFrame) -> pd.DataFrame:
     """Per (dataset, variant): means over runs of the per-run means."""
     def per_run(g):
         f = g[g.found]
+        b = f.beta.dropna()
         return pd.Series({"precision": f.precision_test.mean(), "coverage": f.coverage_test.mean(),
-                          "length": f.length.mean(), "found": g.found.mean(), "n": len(g)})
+                          "length": f.length.mean(), "beta_pos": (b > 0).mean() if len(b) else np.nan,
+                          "found": g.found.mean(), "n": len(g)})
     r = d.groupby(["dataset", "family", "param", "method", "run"]).apply(per_run, include_groups=False)
     p = r.groupby(level=["dataset", "family", "param", "method"]).agg(
         precision=("precision", "mean"), coverage=("coverage", "mean"), length=("length", "mean"),
-        found=("found", "mean"), n=("n", "sum"))
+        beta_pos=("beta_pos", "mean"), found=("found", "mean"), n=("n", "sum"))
     return p.reset_index()
 
 
@@ -165,8 +171,7 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
     methods at that precision, so the horizontal gaps are the coverage gained at equal precision.
     Panel (b), sharing the precision axis, puts the same curves and matched points against the
     mean length (literals)."""
-    m = (p[p.dataset.isin(datasets)].groupby(["family", "param", "method"])
-         [["precision", "coverage", "length", "found"]].mean().reset_index())
+    m = mean_points(p, datasets)
     fig, (ax, axl) = plt.subplots(1, 2, figsize=(9.2, 3.8), sharey=True, constrained_layout=True,
                                   gridspec_kw={"width_ratios": [1.15, 1]})
     size = lsize = 40     # marker size of panels (a) and (b)
@@ -271,6 +276,82 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
     return fig, m
 
 
+def mean_points(p: pd.DataFrame, datasets: list[str]) -> pd.DataFrame:
+    return (p[p.dataset.isin(datasets)].groupby(["family", "param", "method"])
+            [["precision", "coverage", "length", "beta_pos", "found"]].mean().reset_index())
+
+
+def plot_beta(p: pd.DataFrame, datasets: list[str]):
+    """Precision against the share (%) of explanations with beta > 0, mean over datasets: the
+    curves of the swept methods, our segment over alpha at our mean precision (dashed line),
+    open markers for the swept methods at that precision, LORE as a point."""
+    m = mean_points(p, datasets)
+    fig, ax = plt.subplots(figsize=(4.8, 3.8), constrained_layout=True)
+    size = 40
+    for fam in OTHERS:
+        label, sym, color, marker = METHODS[fam]
+        s = m[m.family == fam].sort_values("param")
+        if s.empty:
+            continue
+        ax.plot(100 * s.beta_pos, s.precision, color=color, linewidth=1.0, zorder=2)
+        ax.scatter(100 * s.beta_pos, s.precision, s=size, color=color, marker=marker, edgecolor=INK,
+                   linewidth=0.4, zorder=3,
+                   label=f"{label}, ${sym} \\in [{fmt(s.param.min())}, {fmt(s.param.max())}]$")
+        # lowest parameter below and to the right of its point, highest above it
+        for r, (ha, va, xy) in ((s.iloc[0], ("left", "top", (5, -4))), (s.iloc[-1], ("center", "bottom", (0, 6)))):
+            ax.annotate(f"${sym}={fmt(r.param)}$", (100 * r.beta_pos, r.precision), xytext=xy,
+                        textcoords="offset points", fontsize=7, color=color, ha=ha, va=va)
+    for fam in POINTS:
+        label, _, color, marker = METHODS[fam]
+        r = m[m.family == fam]
+        if r.empty:
+            continue
+        r = r.iloc[0]
+        ax.scatter([100 * r.beta_pos], [r.precision], s=size * 1.4, color=color, marker=marker,
+                   edgecolor=INK, linewidth=0.4, zorder=3, label=f"{label} (defaults)")
+        ax.annotate(label, (100 * r.beta_pos, r.precision), xytext=(-7, 0), textcoords="offset points",
+                    fontsize=7, color=color, ha="right", va="center")
+    ours = m[m.family == "stlrocket"].sort_values("param")
+    if not ours.empty:
+        label, sym, color, marker = METHODS["stlrocket"]
+        prec = float(ours.precision.mean())
+        first, last = ours.iloc[0], ours.iloc[-1]
+        ax.axhline(prec, color=INK_2, linewidth=0.6, linestyle="--", zorder=1)
+        ax.scatter(100 * ours.beta_pos, [prec] * len(ours), s=size, color=color, marker=marker,
+                   edgecolor=INK, linewidth=0.4, zorder=5,
+                   label=f"{label}, ${sym} \\in [{fmt(first.param)}, {fmt(last.param)}]$")
+        lines = [f"Share beta > 0 at precision {prec:.3f}:",
+                 f"{label}: {100 * ours.beta_pos.min():.1f}-{100 * ours.beta_pos.max():.1f}%"]
+        for fam in OTHERS:
+            s = m[m.family == fam].sort_values("precision")
+            if s.empty:
+                continue
+            name, _, c, mk = METHODS[fam]
+            if not s.precision.min() <= prec <= s.precision.max():
+                lines.append(f"{name}: outside its precision range")
+                continue
+            b = float(np.interp(prec, s.precision, s.beta_pos))
+            ax.scatter([100 * b], [prec], s=size * 1.6, facecolor="white", edgecolor=c, marker=mk,
+                       linewidth=1.2, zorder=4)
+            lines.append(f"{name}: {100 * b:.1f}%")
+        for fam in POINTS:
+            r = m[m.family == fam]
+            if not r.empty:
+                lines.append(f"{METHODS[fam][0]} (defaults, precision {r.precision.iloc[0]:.3f}): "
+                             f"{100 * r.beta_pos.iloc[0]:.1f}%")
+        print("\n".join(lines))
+        ax.plot([], [], marker="o", markersize=6, markerfacecolor="white", markeredgecolor=INK_2, linestyle="--",
+                color=INK_2, linewidth=0.6, label="at our precision")
+    ax.set_xlabel(r"Explanations with $\beta > 0$ (%)")
+    ax.set_ylabel("Test precision")
+    style_axis(ax)
+    ax.legend(loc="upper left", fontsize=7.5)
+    lo, hi = ax.get_ylim()
+    ax.set_ylim(lo - 0.04 * (hi - lo), hi + 0.25 * (hi - lo))     # room for the legend above the curves
+    ax.set_title(f"Mean over {len(datasets)} datasets", fontsize=9)
+    return fig
+
+
 def plot_datasets(p: pd.DataFrame):
     ds = sorted(p.dataset.unique())
     ncol = 5
@@ -324,7 +405,8 @@ def main():
 
     fig, m = plot_mean(p, common)
     print(m.round(3).to_string(index=False))
-    for name, f in (("pr_sweep", fig), ("pr_sweep_datasets", plot_datasets(p))):
+    for name, f in (("pr_sweep", fig), ("pr_sweep_datasets", plot_datasets(p)),
+                    ("pr_sweep_beta", plot_beta(p, common))):
         for ext in ("pdf", "png"):
             f.savefig(args.out_dir / f"{name}.{ext}", dpi=200, facecolor="white")
         print(f"wrote {args.out_dir / name}.{{pdf,png}}")

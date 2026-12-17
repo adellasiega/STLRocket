@@ -10,6 +10,10 @@ explanation is a conjunction of thresholds on their robustness, i.e. an STL form
 
 Instance explanations (one per explained series):
   stlrocket  ours: counts train series and maximises the Wilson lower bound
+  stlrocket_nosf  ours without semantic fidelity (RuleConfig(semantic_fidelity=False)): cuts may
+             lie past 0, so a literal can cover series that disagree with tau on its formula; the
+             ablation of that constraint, on the same model and series. Not run unless asked for
+             (it is in --skip by default); its rows count the literals cut past 0 (n_cross)
   axp        the exact subset-minimal abductive explanation on the box of the train values of
              the selected formulae, as literals (abductive.axp): sufficient for the prediction on
              the whole box, whatever its length
@@ -95,7 +99,7 @@ from baselines.explanation.abductive import MarginalSampler, axp, inflated_axp, 
 from experiment_lib.rule_analysis import margin_share
 
 SPLITS = ("train", "test")
-METHODS = ("stlrocket", "axp", "iaxp", "piaxp", "lore", "lux", "anchors")
+METHODS = ("stlrocket", "stlrocket_nosf", "axp", "iaxp", "piaxp", "lore", "lux", "anchors")
 
 
 class Timeout(Exception):
@@ -471,9 +475,10 @@ def family(method: str) -> str:
 def run(args, dataset: str, run_id: int) -> None:
     piaxp = piaxp_methods(args.piaxp_delta)
     ours = sweep_methods("stlrocket", args.confidence)
+    nosf = sweep_methods("stlrocket_nosf", args.confidence)
     anch = sweep_methods("anchors", args.anchor_threshold)
     luxd = sweep_methods("lux", args.lux_max_depth)
-    swept = {"stlrocket": ours, "piaxp": piaxp, "anchors": anch, "lux": luxd}
+    swept = {"stlrocket": ours, "stlrocket_nosf": nosf, "piaxp": piaxp, "anchors": anch, "lux": luxd}
     def expand(ms):
         return [n for m in ms for n in swept.get(m, [m])]
     out_dir = Path(args.out_dir)
@@ -563,13 +568,15 @@ def run(args, dataset: str, run_id: int) -> None:
         idx = explained[own]
         res = {}
         seeds = [seed * 1_000_003 + int(i) + (0 if own == "train" else 500_009) for i in idx]
-        for name, alpha in ours.items():
+        for name, alpha in {**ours, **nosf}.items():
             if name not in methods:
                 continue
             # STLRocket: batched (and possibly parallel), time per series is the mean
             t = time.perf_counter()
             out = ir.explain_instances(F[own][idx], W, F_tr, pred["train"],
-                                       dataclasses.replace(rcfg, confidence=alpha), n_jobs=args.n_jobs,
+                                       dataclasses.replace(rcfg, confidence=alpha,
+                                                           semantic_fidelity=name not in nosf),
+                                       n_jobs=args.n_jobs,
                                        exclude=list(idx) if own == "train" else None)
             t_ours = (time.perf_counter() - t) / len(idx)
             res[name] = [("ok" if r["literals"] else "not_found", r, t_ours) for r in out]
@@ -610,6 +617,9 @@ def run(args, dataset: str, run_id: int) -> None:
                     literals = r["literals"]     # scored for the model's class k, whatever the explainer's
                     if family(method) == "stlrocket":
                         extra = {"rule": json.dumps(r["literals"]), "lcb_train": r["lcb"]}
+                    elif family(method) == "stlrocket_nosf":
+                        extra = {"rule": json.dumps(r["literals"]), "lcb_train": r["lcb"],
+                                 "n_cross": sum(s < 0 for _, _, s in r["literals"])}
                     elif method in ("axp", "iaxp"):
                         extra = {"rule": json.dumps(r["literals"]), "n_features": len(r["features"])}
                     elif method in piaxp:
@@ -724,8 +734,8 @@ def main():
                    help="splits whose series are explained")
     p.add_argument("--sampled_max_explained", type=int, default=None,
                    help="LORE, LUX, Anchors: the first series of those explained per split (default: all)")
-    p.add_argument("--skip", nargs="*", default=[], choices=list(METHODS[1:]),
-                   help="methods not to run")
+    p.add_argument("--skip", nargs="*", default=["stlrocket_nosf"], choices=list(METHODS[1:]),
+                   help="methods not to run (default: the semantic-fidelity ablation)")
     p.add_argument("--base_seed", type=int, default=0)
     p.add_argument("--device", default="cpu")
     p.add_argument("--n_jobs", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)),
