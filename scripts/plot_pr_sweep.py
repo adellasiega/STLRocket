@@ -27,7 +27,8 @@ models); the others are listed and appear in the per-dataset figure. Written to 
                           a defined beta (nan: empty rule or tied top logit). Same curves and means.
 
     python scripts/plot_pr_sweep.py [--in_dir results/local_v3/sweep [results/local_v3/sweep_lux]]
-                                    [--out_dir results/figures]
+                                    [--override results/local_v3/sweep_t900]
+                                    [--fixed_override results/local_v3/fixed_t900] [--out_dir results/figures]
 """
 from __future__ import annotations
 
@@ -75,7 +76,29 @@ def read_dir(in_dir: Path) -> pd.DataFrame:
                       for f in files], ignore_index=True)
 
 
-def load(in_dirs: list[Path], families: list[str]) -> pd.DataFrame:
+def merge_sources(parts: list[pd.DataFrame]) -> pd.DataFrame:
+    """Rows of several directories (each with _src, its position, and _prio, 1 for an override
+    directory, else 0), one source per (dataset, run, method): an override directory if it has
+    the run, else the one with the most test rows (the first listed on ties), so a run that crashed
+    or timed out in one array does not mix with the complete one of another. Warns if ours
+    (stlrocket@<alpha>, deterministic given the seed) has different rules in two sources: the
+    arrays would not share models and series."""
+    d = pd.concat(parts, ignore_index=True)
+    if d._src.nunique() > 1:
+        ours = d[d.method.str.split("@").str[0] == "stlrocket"]
+        r = ours.groupby(["dataset", "run", "method", "i"]).rule.nunique()
+        if (r > 1).any():
+            bad = r[r > 1].reset_index()
+            print(f"WARNING: ours differs between directories on {len(bad)} series "
+                  f"({bad.groupby(['dataset', 'run']).ngroups} runs, e.g. {bad.iloc[0, :2].tolist()})")
+        size = d.groupby(["dataset", "run", "method", "_src", "_prio"]).size().rename("_n").reset_index()
+        best = size.sort_values(["_prio", "_n", "_src"], ascending=[False, False, True]).drop_duplicates(
+            ["dataset", "run", "method"])
+        d = d.merge(best[["dataset", "run", "method", "_src"]], on=["dataset", "run", "method", "_src"])
+    return d.drop(columns=["_src", "_prio"])
+
+
+def load(in_dirs: list[Path], families: list[str], override: list[Path] = ()) -> pd.DataFrame:
     """Test-series rows of the variants of families, restricted to the series every one of them
     attempted (LUX and Anchors explain only the first --sampled_max_explained series of a run, and
     may stop after repeated timeouts), so that all curves are over the same series, and to the runs
@@ -83,22 +106,15 @@ def load(in_dirs: list[Path], families: list[str]) -> pd.DataFrame:
 
     Several in_dirs (e.g. the Anchors/PIAXp sweep and a separate LUX array) are merged on dataset,
     run and series: their runs share models and explained series, and each array also runs ours.
-    A (dataset, run, variant) present in several directories is taken from the one where it has the
-    most test rows (the first listed on ties), so a run that crashed or timed out in one array does
-    not mix with the complete one of another."""
+    override: reruns (e.g. with a longer time limit) whose (dataset, run, variant) replace those of
+    in_dirs; see merge_sources."""
     parts = []
-    for k, in_dir in enumerate(in_dirs):
+    for k, in_dir in enumerate([*in_dirs, *override]):
         d = read_dir(in_dir)
         d = d[(d.split == "test") & (d.status != "skipped")]
         d = d[d.method.str.split("@").str[0].isin(families)]
-        parts.append(d.assign(_src=k))
-    d = pd.concat(parts, ignore_index=True)
-    if len(in_dirs) > 1:
-        size = d.groupby(["dataset", "run", "method", "_src"]).size().rename("_n").reset_index()
-        best = size.sort_values(["_n", "_src"], ascending=[False, True]).drop_duplicates(
-            ["dataset", "run", "method"])
-        d = d.merge(best[["dataset", "run", "method", "_src"]], on=["dataset", "run", "method", "_src"])
-    d = d.drop(columns="_src").copy()
+        parts.append(d.assign(_src=k, _prio=int(k >= len(in_dirs))))
+    d = merge_sources(parts).copy()
     d["family"] = d.method.str.split("@").str[0]
     d["param"] = pd.to_numeric(d.method.str.split("@").str[1], errors="coerce")
     d["found"] = d.found.astype(bool)
@@ -110,11 +126,19 @@ def load(in_dirs: list[Path], families: list[str]) -> pd.DataFrame:
     return d[n_rows == d.groupby(["dataset", "run"]).method.transform("nunique")]
 
 
-def load_points(fixed_dir: Path, d: pd.DataFrame) -> pd.DataFrame:
-    """Test-series rows of the POINTS methods in fixed_dir, restricted to the (dataset, run,
+def load_points(fixed_dir: Path, d: pd.DataFrame, override: list[Path] = (),
+                methods: tuple = None) -> pd.DataFrame:
+    """Test-series rows of the POINTS methods (or methods) in fixed_dir, with the runs of the
+    override directories replacing its own (merge_sources), restricted to the (dataset, run,
     series) of the sweep rows d, with param 0 (they have none)."""
-    f = read_dir(fixed_dir)
-    f = f[(f.split == "test") & (f.status != "skipped") & f.method.isin(POINTS)]
+    methods = POINTS if methods is None else methods
+    parts = []
+    for k, dd in enumerate([fixed_dir, *override]):
+        f = read_dir(dd)
+        f = f[(f.split == "test") & (f.status != "skipped") & f.method.isin(("stlrocket", *methods))]
+        parts.append(f.assign(_src=k, _prio=int(k > 0)))
+    f = merge_sources(parts)
+    f = f[f.method.isin(methods)]
     f = f.merge(d[["dataset", "run", "i"]].drop_duplicates(), on=["dataset", "run", "i"])
     return f.assign(family=f.method, param=0.0, found=f.found.astype(bool))
 
@@ -384,14 +408,19 @@ def main():
                     help="methods to plot (default: all present)")
     ap.add_argument("--fixed_dir", type=Path, default=Path("results/local_v3/fixed"),
                     help="fixed array with the single-point methods (LORE); skipped if missing")
+    ap.add_argument("--override", type=Path, nargs="*", default=[],
+                    help="reruns whose (dataset, run, variant) replace those of --in_dir "
+                         "(e.g. results/local_v3/sweep_t900)")
+    ap.add_argument("--fixed_override", type=Path, nargs="*", default=[],
+                    help="reruns whose runs replace those of --fixed_dir (e.g. results/local_v3/fixed_t900)")
     ap.add_argument("--min_found", type=float, default=0.5,
                     help="share of series every variant must explain for a dataset to enter the mean")
     args = ap.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    d = load(args.in_dir, args.families)
+    d = load(args.in_dir, args.families, args.override)
     if "lore" in args.families and args.fixed_dir.is_dir():
-        d = pd.concat([d, load_points(args.fixed_dir, d)], ignore_index=True)
+        d = pd.concat([d, load_points(args.fixed_dir, d, args.fixed_override)], ignore_index=True)
     p = points(d)
     p.to_csv(args.out_dir / "pr_sweep_points.csv", index=False)
     n_variants = p.method.nunique()

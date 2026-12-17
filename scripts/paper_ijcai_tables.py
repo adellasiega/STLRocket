@@ -90,14 +90,14 @@ def time_accuracy(res_dir: Path) -> str:
 
 # --------------------------------------------------------------------------- explanations
 
-def load_explanations(sweep_dirs: list[Path], fixed_dir: Path, min_found: float):
+def load_explanations(sweep_dirs: list[Path], fixed_dir: Path, min_found: float,
+                      override: list[Path] = (), fixed_override: list[Path] = ()):
     """Sweep rows (plot_pr_sweep.load) plus the fixed-array methods on the same series, and the
-    datasets of the averaged figure."""
-    d = pr.load(sweep_dirs, list(pr.METHODS))
-    f = pr.read_dir(fixed_dir)
-    f = f[(f.split == "test") & (f.status != "skipped") & f.method.isin(FIXED)]
-    f = f.merge(d[["dataset", "run", "i"]].drop_duplicates(), on=["dataset", "run", "i"])
-    d = pd.concat([d, f.assign(family=f.method, param=0.0, found=f.found.astype(bool))], ignore_index=True)
+    datasets of the averaged figure. override, fixed_override: reruns replacing the runs of the
+    sweep and fixed arrays (plot_pr_sweep.merge_sources)."""
+    d = pr.load(sweep_dirs, list(pr.METHODS), override)
+    f = pr.load_points(fixed_dir, d, fixed_override, methods=FIXED)
+    d = pd.concat([d, f], ignore_index=True)
     p = pr.points(d[d.family.isin(pr.METHODS)])
     n_variants = p.method.nunique()
     ok = p[p.found >= min_found].groupby("dataset").method.nunique()
@@ -194,14 +194,21 @@ def main():
     ap.add_argument("--sweep_dirs", type=Path, nargs="+",
                     default=[Path("results/local_v3/sweep"), Path("results/local_v3/sweep_lux")])
     ap.add_argument("--fixed_dir", type=Path, default=Path("results/local_v3/fixed"))
+    ap.add_argument("--override", type=Path, nargs="*", default=[],
+                    help="reruns replacing runs of --sweep_dirs (e.g. results/local_v3/sweep_t900)")
+    ap.add_argument("--fixed_override", type=Path, nargs="*", default=[],
+                    help="reruns replacing runs of --fixed_dir (e.g. results/local_v3/fixed_t900)")
     ap.add_argument("--min_found", type=float, default=0.5)
     ap.add_argument("--out_dir", type=Path, default=Path("paper-ijcai/tables"))
     args = ap.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     out = {"time_accuracy.tex": time_accuracy(args.res_dir)}
-    d, datasets = load_explanations(args.sweep_dirs, args.fixed_dir, args.min_found)
-    out["time_explanations.tex"] = time_explanations(d, datasets, run_times([args.fixed_dir, *args.sweep_dirs]))
+    d, datasets = load_explanations(args.sweep_dirs, args.fixed_dir, args.min_found,
+                                    args.override, args.fixed_override)
+    # batch times: the reruns last, so that theirs replace the old runs'
+    walls = run_times([args.fixed_dir, *args.fixed_override, *args.sweep_dirs, *args.override])
+    out["time_explanations.tex"] = time_explanations(d, datasets, walls)
     out["beta_share.tex"] = beta_share(d, datasets)
     for name, text in out.items():
         (args.out_dir / name).write_text(text)

@@ -31,6 +31,16 @@
 #   PR_SWEEP=1 bash scripts/run_instance_comparison.sh     # ours over alpha, PIAXp over delta, Anchors
 #                                         # over tau, LUX over its depth, test series only, into
 #                                         # results/local_v3/sweep (scripts/plot_pr_sweep.py)
+#   T900=anchors bash scripts/run_instance_comparison.sh   # rerun of Anchors (over tau) with the same
+#                                         # time limit as every other method, 900 s per series, on
+#                                         # the 15 datasets where 300 s cut some series short, into
+#                                         # results/local_v3/sweep_t900
+#   T900=lore bash scripts/run_instance_comparison.sh      # the same for LORE (600 s before) on
+#                                         # PhonemeSpectra, into results/local_v3/fixed_t900
+#   (read with plot_pr_sweep.py --override results/local_v3/sweep_t900 --fixed_override
+#    results/local_v3/fixed_t900; ours runs in both, and a warning flags any difference to the old
+#    arrays' rules, i.e. a different model or series)
+#   TIMEOUT=900 bash scripts/run_instance_comparison.sh  # one time limit for LORE, LUX and Anchors
 #   SF_ABLATION=1 bash scripts/run_instance_comparison.sh  # ours with and without semantic fidelity
 #                                         # (stlrocket_nosf) over the alphas of the sweep, same models
 #                                         # and series, into results/local_v3/nosf
@@ -91,8 +101,9 @@ MAX_EXPLAINED=100          # series per split
 SAMPLED_MAX_EXPLAINED=""   # if set: of those, series explained by LORE, LUX and Anchors (empty: all)
 CONFIDENCE=0.95
 ANCHOR_THRESHOLD=0.95
-ANCHOR_TIMEOUT=300         # seconds per series
-LORE_TIMEOUT=600
+ANCHOR_TIMEOUT=300         # seconds per series (local_v3 sweep, fixed and sweep_lux: 300, 600, 900;
+LORE_TIMEOUT=600           # TIMEOUT sets all three, the T900 reruns 900 s for each)
+LUX_TIMEOUT=900
 MAX_TIMEOUTS=8
 ANCHOR_MEM_GB=24
 SPLITS="test"              # splits whose series are explained
@@ -118,6 +129,31 @@ if [[ -n "$SF_ABLATION" ]]; then
     CONFIDENCE="0.5 0.7 0.8 0.9 0.95 0.99 0.999"
     SKIP_DEFAULT="axp iaxp piaxp lore lux anchors"
 fi
+# Reruns with the time limit of LUX for every method (900 s per series): Anchors over tau on the
+# datasets where some series hit its 300 s limit, LORE on the only one where it hit 600 s. Same
+# models and series as the arrays they replace (same seeds); ours runs as a check
+case "${T900:-}" in
+    "") ;;
+    anchors)
+        DATASETS=(NATOPS EigenWorms UWaveGestureLibrary RacketSports EthanolConcentration Cricket
+                  PEMS-SF LSST Libras HandMovementDirection Handwriting ArticularyWordRecognition
+                  PenDigits FaceDetection PhonemeSpectra)
+        OUT_DIR="${PROJECT_DIR}/results/local_v3/sweep_t900"
+        CONFIDENCE="0.5 0.7 0.8 0.9 0.95 0.99 0.999"
+        ANCHOR_THRESHOLD="0.5 0.6 0.7 0.8 0.85 0.9 0.95"
+        SKIP_DEFAULT="stlrocket_nosf axp iaxp piaxp lore lux"
+        TIMEOUT="${TIMEOUT:-900}" ;;
+    lore)
+        DATASETS=(PhonemeSpectra)
+        OUT_DIR="${PROJECT_DIR}/results/local_v3/fixed_t900"
+        SKIP_DEFAULT="stlrocket_nosf axp iaxp piaxp lux anchors"
+        TIMEOUT="${TIMEOUT:-900}" ;;
+    *) echo "T900 must be anchors or lore" >&2; exit 1 ;;
+esac
+[[ -n "$ONLY" ]] && DATASETS=($ONLY)
+if [[ -n "$TIMEOUT" ]]; then   # one limit for every sampled explainer
+    ANCHOR_TIMEOUT="$TIMEOUT"; LORE_TIMEOUT="$TIMEOUT"; LUX_TIMEOUT="$TIMEOUT"
+fi
 SKIP="${SKIP-$SKIP_DEFAULT}"   # SKIP from the environment overrides (SKIP="" runs every method)
 [[ -n "$OUT" ]] && OUT_DIR="${PROJECT_DIR}/${OUT}"   # OUT: output folder relative to PROJECT_DIR
 # another cut point is another model: never into the default folders (cut point 1)
@@ -142,7 +178,7 @@ task_command() {  # $1 = task id -> prints the python command
         --cv "$CV" --cut_point "$CUT_POINT" --base_seed "$BASE_SEED" --device cpu \
         --confidence $CONFIDENCE \
         --anchor_threshold $ANCHOR_THRESHOLD --anchor_timeout "$ANCHOR_TIMEOUT" \
-        --lore_timeout "$LORE_TIMEOUT" --lux_max_depth $LUX_MAX_DEPTH --max_timeouts "$MAX_TIMEOUTS" --anchor_mem_gb "$ANCHOR_MEM_GB" \
+        --lore_timeout "$LORE_TIMEOUT" --lux_timeout "$LUX_TIMEOUT" --lux_max_depth $LUX_MAX_DEPTH --max_timeouts "$MAX_TIMEOUTS" --anchor_mem_gb "$ANCHOR_MEM_GB" \
         --max_explained "$MAX_EXPLAINED" $([[ -n "$SAMPLED_MAX_EXPLAINED" ]] && echo --sampled_max_explained "$SAMPLED_MAX_EXPLAINED") --piaxp_delta $PIAXP_DELTAS --splits $SPLITS \
         $([[ -n "$SKIP" ]] && echo --skip $SKIP) \
         $([[ -n "$ADD" ]] && echo --add $ADD) \

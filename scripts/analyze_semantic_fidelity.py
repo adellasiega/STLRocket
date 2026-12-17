@@ -146,6 +146,10 @@ def main():
     ap.add_argument("--sweep_dirs", type=Path, nargs="+",
                     default=[Path("results/local_v3/sweep"), Path("results/local_v3/sweep_lux")])
     ap.add_argument("--fixed_dir", type=Path, default=Path("results/local_v3/fixed"))
+    ap.add_argument("--override", type=Path, nargs="*", default=[],
+                    help="reruns replacing runs of --sweep_dirs (e.g. results/local_v3/sweep_t900)")
+    ap.add_argument("--fixed_override", type=Path, nargs="*", default=[],
+                    help="reruns replacing runs of --fixed_dir (e.g. results/local_v3/fixed_t900)")
     ap.add_argument("--min_found", type=float, default=0.5,
                     help="datasets of the averaged sweep figure (0: every dataset)")
     ap.add_argument("--min_rules", type=int, default=5, help="faithful and unfaithful rules per group")
@@ -153,7 +157,8 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("results/local_v3/analysis/semantic_fidelity.csv"))
     args = ap.parse_args()
 
-    d, datasets = tabs.load_explanations(args.sweep_dirs, args.fixed_dir, args.min_found)
+    d, datasets = tabs.load_explanations(args.sweep_dirs, args.fixed_dir, args.min_found,
+                                         args.override, args.fixed_override)
     if args.min_found <= 0:     # load_explanations keeps datasets with found >= 0: all of them
         print(f"all {len(datasets)} datasets")
     x = d[d.found & d.rule.notna() & d.family.isin(FAMILIES)].copy()
