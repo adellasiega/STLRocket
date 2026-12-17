@@ -6,6 +6,9 @@ threshold tau) and LUX (over the depth d of its tree, inf: no limit), from
 `PR_SWEEP=1 bash scripts/run_instance_comparison.sh` (methods stlrocket@<alpha>, piaxp@<delta>,
 anchors@<tau>, lux@<d>: same models and explained test series). --families limits the methods
 (e.g. without LUX, which times out on large models and so narrows the common datasets).
+LORE, which has no precision threshold, runs once with its defaults in the fixed array
+(`run_instance_comparison.sh`, --fixed_dir): it is a single point, on the runs and series of the
+sweep (both arrays explain the same series with the same models).
 
 Per (dataset, method variant), over its runs: test precision is the mean over the explanations
 satisfied by at least one other test series (average precision, never pooled), coverage and
@@ -15,12 +18,12 @@ variant found explanations for at least --min_found of its series (Anchors times
 models); the others are listed and appear in the per-dataset figure. Written to --out_dir:
   pr_sweep_points.csv     one row per (dataset, variant): method, parameter, precision,
                           coverage, length, found, explained series
-  pr_sweep.pdf/.png       (a) precision against coverage, one curve per method over its parameter,
-                          marker area proportional to the mean length; (b) coverage against mean
-                          length (literals). Mean over the common datasets.
+  pr_sweep.pdf/.png       (a) precision against coverage, one curve per method over its parameter;
+                          (b) precision against mean length (literals), same curves. Mean over the common datasets.
   pr_sweep_datasets.pdf/.png  panel (a) for every dataset
 
-    python scripts/plot_pr_sweep.py [--in_dir results/local_v3/sweep] [--out_dir results/figures]
+    python scripts/plot_pr_sweep.py [--in_dir results/local_v3/sweep [results/local_v3/sweep_lux]]
+                                    [--out_dir results/figures]
 """
 from __future__ import annotations
 
@@ -37,8 +40,10 @@ import pandas as pd
 METHODS = {"stlrocket": ("STLRocket", r"\alpha", "#2a78d6", "o"),
            "piaxp": ("PIAXp", r"\delta", "#eb6834", "s"),
            "anchors": ("Anchors", r"\tau", "#1baf7a", "^"),
-           "lux": ("LUX", "d", "#9c27b0", "D")}
+           "lux": ("LUX", "d", "#9c27b0", "D"),
+           "lore": ("LORE", "", "#8c564b", "P")}
 OTHERS = ("piaxp", "anchors", "lux")     # the methods compared with ours at its precision
+POINTS = ("lore",)                       # single points, run with their defaults (--fixed_dir)
 INK, INK_2, GRID = "#000000", "#444444", "#d9d9d9"
 
 plt.rcParams.update({
@@ -56,24 +61,58 @@ def fmt(v: float) -> str:
     return r"\infty" if np.isinf(v) else f"{v:g}"
 
 
-def load(in_dir: Path, families: list[str]) -> pd.DataFrame:
-    """Test-series rows of the variants of families, restricted to the series every one of them
-    attempted (LUX and Anchors explain only the first --sampled_max_explained series of a run, and
-    may stop after repeated timeouts), so that all curves are over the same series."""
+def read_dir(in_dir: Path) -> pd.DataFrame:
+    """Every row of the .instances.csv.gz files of in_dir, with their dataset and run."""
     files = sorted(in_dir.glob("*.instances.csv.gz"))
     if not files:
         raise SystemExit(f"no .instances.csv.gz in {in_dir}")
-    d = pd.concat([pd.read_csv(f).assign(dataset=f.name.split("_run")[0],
-                                         run=int(f.name.split("_run")[1].split(".")[0])) for f in files],
-                  ignore_index=True)
-    d = d[(d.split == "test") & (d.status != "skipped")].copy()
+    return pd.concat([pd.read_csv(f).assign(dataset=f.name.split("_run")[0],
+                                            run=int(f.name.split("_run")[1].split(".")[0]))
+                      for f in files], ignore_index=True)
+
+
+def load(in_dirs: list[Path], families: list[str]) -> pd.DataFrame:
+    """Test-series rows of the variants of families, restricted to the series every one of them
+    attempted (LUX and Anchors explain only the first --sampled_max_explained series of a run, and
+    may stop after repeated timeouts), so that all curves are over the same series, and to the runs
+    that have every variant of their dataset.
+
+    Several in_dirs (e.g. the Anchors/PIAXp sweep and a separate LUX array) are merged on dataset,
+    run and series: their runs share models and explained series, and each array also runs ours.
+    A (dataset, run, variant) present in several directories is taken from the one where it has the
+    most test rows (the first listed on ties), so a run that crashed or timed out in one array does
+    not mix with the complete one of another."""
+    parts = []
+    for k, in_dir in enumerate(in_dirs):
+        d = read_dir(in_dir)
+        d = d[(d.split == "test") & (d.status != "skipped")]
+        d = d[d.method.str.split("@").str[0].isin(families)]
+        parts.append(d.assign(_src=k))
+    d = pd.concat(parts, ignore_index=True)
+    if len(in_dirs) > 1:
+        size = d.groupby(["dataset", "run", "method", "_src"]).size().rename("_n").reset_index()
+        best = size.sort_values(["_n", "_src"], ascending=[False, True]).drop_duplicates(
+            ["dataset", "run", "method"])
+        d = d.merge(best[["dataset", "run", "method", "_src"]], on=["dataset", "run", "method", "_src"])
+    d = d.drop(columns="_src").copy()
     d["family"] = d.method.str.split("@").str[0]
     d["param"] = pd.to_numeric(d.method.str.split("@").str[1], errors="coerce")
-    d = d[d.family.isin(families)]
     d["found"] = d.found.astype(bool)
+    # runs missing a variant of their dataset (one array's run not done or crashed) are dropped,
+    # so that every curve of a dataset averages the same runs
     n_methods = d.groupby(["dataset", "run"]).method.transform("nunique")
+    d = d[n_methods == d.groupby("dataset").method.transform("nunique")]
     n_rows = d.groupby(["dataset", "run", "i"]).method.transform("nunique")
-    return d[n_rows == n_methods]
+    return d[n_rows == d.groupby(["dataset", "run"]).method.transform("nunique")]
+
+
+def load_points(fixed_dir: Path, d: pd.DataFrame) -> pd.DataFrame:
+    """Test-series rows of the POINTS methods in fixed_dir, restricted to the (dataset, run,
+    series) of the sweep rows d, with param 0 (they have none)."""
+    f = read_dir(fixed_dir)
+    f = f[(f.split == "test") & (f.status != "skipped") & f.method.isin(POINTS)]
+    f = f.merge(d[["dataset", "run", "i"]].drop_duplicates(), on=["dataset", "run", "i"])
+    return f.assign(family=f.method, param=0.0, found=f.found.astype(bool))
 
 
 def points(d: pd.DataFrame) -> pd.DataFrame:
@@ -94,13 +133,13 @@ def style_axis(ax):
     ax.set_axisbelow(True)
 
 
-def draw_pr(ax, p: pd.DataFrame, size_scale: float, annotate: bool):
+def draw_pr(ax, p: pd.DataFrame, size: float, annotate: bool):
     for fam, (label, sym, color, marker) in METHODS.items():
         s = p[p.family == fam].sort_values("param")
         if s.empty:
             continue
         ax.plot(s.coverage, s.precision, color=color, linewidth=1.0, zorder=2)
-        ax.scatter(s.coverage, s.precision, s=size_scale * s.length, color=color, marker=marker,
+        ax.scatter(s.coverage, s.precision, s=size, color=color, marker=marker,
                    edgecolor=INK, linewidth=0.4, zorder=3, label=label)
         if annotate:
             for _, r in s.iloc[[0, -1]].iterrows():
@@ -124,18 +163,20 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
     delta; ours, whose test precision barely moves with alpha, is a segment with an arrow towards
     increasing alpha. The dashed line is our mean precision over alpha; open markers are the other
     methods at that precision, so the horizontal gaps are the coverage gained at equal precision.
-    Marker area is proportional to the mean length; numbers next to markers are lengths."""
+    Panel (b), sharing the precision axis, puts the same curves and matched points against the
+    mean length (literals)."""
     m = (p[p.dataset.isin(datasets)].groupby(["family", "param", "method"])
          [["precision", "coverage", "length", "found"]].mean().reset_index())
-    fig, ax = plt.subplots(figsize=(4.8, 3.8), constrained_layout=True)
-    size = 25
+    fig, (ax, axl) = plt.subplots(1, 2, figsize=(9.2, 3.8), sharey=True, constrained_layout=True,
+                                  gridspec_kw={"width_ratios": [1.15, 1]})
+    size = lsize = 40     # marker size of panels (a) and (b)
     for fam in OTHERS:
         label, sym, color, marker = METHODS[fam]
         s = m[m.family == fam].sort_values("param")
         if s.empty:
             continue
         ax.plot(s.coverage, s.precision, color=color, linewidth=1.0, zorder=2)
-        ax.scatter(s.coverage, s.precision, s=size * s.length, color=color, marker=marker,
+        ax.scatter(s.coverage, s.precision, s=size, color=color, marker=marker,
                    edgecolor=INK, linewidth=0.4, zorder=3,
                    label=f"{label}, ${sym} \\in [{fmt(s.param.min())}, {fmt(s.param.max())}]$")
         # low threshold: right of and below its marker; high threshold: PIAXp's (top left) to the
@@ -144,6 +185,31 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
         for r, (ha, va, xy) in ((s.iloc[0], ("left", "top", (6, -2))), (s.iloc[-1], high)):
             ax.annotate(f"${sym}={fmt(r.param)}$", (r.coverage, r.precision), xytext=xy,
                         textcoords="offset points", fontsize=7, color=color, ha=ha, va=va)
+        axl.plot(s.length, s.precision, color=color, linewidth=1.0, zorder=2)
+        axl.scatter(s.length, s.precision, s=lsize, color=color, marker=marker, edgecolor=INK,
+                    linewidth=0.4, zorder=3)
+        # labels right of and below the points, except Anchors' high threshold, which is next to
+        # the matched markers and our segment: above
+        high_l = ("center", "bottom", (0, 6)) if fam == "anchors" else ("left", "top", (5, -2))
+        for r, (ha, va, xy) in ((s.iloc[0], ("left", "top", (5, -2))), (s.iloc[-1], high_l)):
+            axl.annotate(f"${sym}={fmt(r.param)}$", (r.length, r.precision), xytext=xy,
+                         textcoords="offset points", fontsize=7, color=color, ha=ha, va=va)
+
+    for fam in POINTS:
+        label, _, color, marker = METHODS[fam]
+        r = m[m.family == fam]
+        if r.empty:
+            continue
+        r = r.iloc[0]
+        # label below the point in (a), where PIAXp's curve passes just above it; right of it in (b)
+        for a, x, (ha, va, xy) in ((ax, r.coverage, ("center", "top", (0, -7))),
+                                   (axl, r.length, ("left", "center", (7, 0)))):
+            a.scatter([x], [r.precision], s=size * 1.4, color=color, marker=marker, edgecolor=INK,
+                      linewidth=0.4, zorder=3, label=f"{label} (defaults)" if a is ax else None)
+            a.annotate(label, (x, r.precision), xytext=xy, textcoords="offset points",
+                       fontsize=7, color=color, ha=ha, va=va)
+        print(f"{label} (defaults): precision {r.precision:.3f}, coverage {r.coverage:.2f}, "
+              f"{r.length:.1f} literals")
 
     ours = m[m.family == "stlrocket"].sort_values("param")
     if not ours.empty:
@@ -153,13 +219,22 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
         first, last = ours.iloc[0], ours.iloc[-1]
         ax.annotate("", xy=(last.coverage, prec), xytext=(first.coverage, prec), zorder=4,
                     arrowprops=dict(arrowstyle="-|>", color=color, linewidth=1.6, shrinkA=0, shrinkB=0))
-        ax.scatter([first.coverage, last.coverage], [prec, prec], s=size * np.array([first.length, last.length]),
+        ax.scatter([first.coverage, last.coverage], [prec, prec], s=size,
                    color=color, marker=marker, edgecolor=INK, linewidth=0.4, zorder=5,
                    label=f"{label}, ${sym} \\in [{fmt(first.param)}, {fmt(last.param)}]$")
         ax.annotate(f"${sym}={fmt(first.param)}$", (first.coverage, prec), xytext=(0, -9),
                     textcoords="offset points", fontsize=7, color=color, ha="center", va="top")
         ax.annotate(f"${sym}={fmt(last.param)}$", (last.coverage, prec), xytext=(8, 3),
                     textcoords="offset points", fontsize=7, color=color, ha="left", va="bottom")
+        axl.axhline(prec, color=INK_2, linewidth=0.6, linestyle="--", zorder=1)
+        axl.annotate("", xy=(last.length, prec), xytext=(first.length, prec), zorder=4,
+                     arrowprops=dict(arrowstyle="-|>", color=color, linewidth=1.6, shrinkA=0, shrinkB=0))
+        axl.scatter([first.length, last.length], [prec, prec], s=lsize, color=color, marker=marker,
+                    edgecolor=INK, linewidth=0.4, zorder=5)
+        axl.annotate(f"${sym}={fmt(first.param)}$", (first.length, prec), xytext=(0, -7),
+                     textcoords="offset points", fontsize=7, color=color, ha="center", va="top")
+        axl.annotate(f"${sym}={fmt(last.param)}$", (last.length, prec), xytext=(0, 5),
+                     textcoords="offset points", fontsize=7, color=color, ha="center", va="bottom")
         lines = [f"At precision {prec:.3f}:",
                  f"{label}: coverage {first.coverage:.2f}$\\to${last.coverage:.2f}, "
                  f"{first.length:.1f}$\\to${last.length:.1f} literals"]
@@ -171,11 +246,12 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
             if q is None:
                 lines.append(f"{name}: outside its precision range")
                 continue
-            ax.scatter([q["coverage"]], [prec], s=size * q["length"], facecolor="white", edgecolor=c,
+            ax.scatter([q["coverage"]], [prec], s=size * 1.6, facecolor="white", edgecolor=c,
                        marker=mk, linewidth=1.2, zorder=4)
+            axl.scatter([q["length"]], [prec], s=lsize * 1.6, facecolor="white", edgecolor=c,
+                        marker=mk, linewidth=1.2, zorder=4)
             lines.append(f"{name}: coverage {q['coverage']:.2f}, {q['length']:.1f} literals")
-        ax.text(0.98, 0.98, "\n".join(lines), transform=ax.transAxes, ha="right", va="top", fontsize=7,
-                color=INK, bbox=dict(boxstyle="square,pad=0.4", facecolor="white", edgecolor=INK, linewidth=0.6))
+        print("\n".join(lines).replace("$\\to$", " -> "))
         ax.plot([], [], marker="o", markersize=6, markerfacecolor="white", markeredgecolor=INK_2, linestyle="--",
                 color=INK_2, linewidth=0.6, label="at our precision")
     ax.set_xlabel("Test coverage")
@@ -184,7 +260,14 @@ def plot_mean(p: pd.DataFrame, datasets: list[str]):
     ax.set_xlim(lo, hi + 0.06 * (hi - lo))     # room for the labels of the rightmost points
     style_axis(ax)
     ax.legend(loc="lower left", fontsize=7.5)
-    ax.set_title(f"Mean over {len(datasets)} datasets (marker area: length)", fontsize=9)
+    ax.set_title("(a) Precision and coverage", fontsize=9)
+    axl.set_xlabel("Mean length (literals)")
+    axl.tick_params(labelleft=True)
+    lo, hi = axl.get_xlim()
+    axl.set_xlim(lo, hi + 0.12 * (hi - lo))
+    style_axis(axl)
+    axl.set_title("(b) Precision and rule length", fontsize=9)
+    fig.suptitle(f"Mean over {len(datasets)} datasets", fontsize=10)
     return fig, m
 
 
@@ -195,7 +278,7 @@ def plot_datasets(p: pd.DataFrame):
     fig, axes = plt.subplots(nrow, ncol, figsize=(2.3 * ncol, 2.1 * nrow), constrained_layout=True,
                              squeeze=False)
     for ax, name in zip(axes.flat, ds):
-        draw_pr(ax, p[p.dataset == name], 8, annotate=False)
+        draw_pr(ax, p[p.dataset == name], 14, annotate=False)
         ax.set_title(name, fontsize=8)
         ax.tick_params(labelsize=7)
     for ax in list(axes.flat)[len(ds):]:
@@ -204,7 +287,7 @@ def plot_datasets(p: pd.DataFrame):
     present = [fam for fam in METHODS if (p.family == fam).any()]
     handles = [plt.Line2D([], [], color=METHODS[f][2], marker=METHODS[f][3], markersize=6,
                           markeredgecolor=INK, markeredgewidth=0.4, linewidth=1.0) for f in present]
-    fig.legend(handles, [METHODS[f][0] for f in present], loc="outside lower center", ncols=len(present))
+    fig.legend(handles, [METHODS[f][0] for f in present], loc="outside upper center", ncols=len(present))
     fig.supxlabel("Test coverage", fontsize=9)
     fig.supylabel("Test precision", fontsize=9)
     return fig
@@ -212,16 +295,23 @@ def plot_datasets(p: pd.DataFrame):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--in_dir", type=Path, default=Path("results/local_v3/sweep"))
+    ap.add_argument("--in_dir", type=Path, nargs="+", default=[Path("results/local_v3/sweep")],
+                    help="one or more sweep directories, merged on dataset, run and series "
+                         "(e.g. results/local_v3/sweep results/local_v3/sweep_lux)")
     ap.add_argument("--out_dir", type=Path, default=Path("results/figures"))
     ap.add_argument("--families", nargs="+", choices=list(METHODS), default=list(METHODS),
                     help="methods to plot (default: all present)")
+    ap.add_argument("--fixed_dir", type=Path, default=Path("results/local_v3/fixed"),
+                    help="fixed array with the single-point methods (LORE); skipped if missing")
     ap.add_argument("--min_found", type=float, default=0.5,
                     help="share of series every variant must explain for a dataset to enter the mean")
     args = ap.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    p = points(load(args.in_dir, args.families))
+    d = load(args.in_dir, args.families)
+    if "lore" in args.families and args.fixed_dir.is_dir():
+        d = pd.concat([d, load_points(args.fixed_dir, d)], ignore_index=True)
+    p = points(d)
     p.to_csv(args.out_dir / "pr_sweep_points.csv", index=False)
     n_variants = p.method.nunique()
     ok = p[p.found >= args.min_found].groupby("dataset").method.nunique()
