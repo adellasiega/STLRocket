@@ -18,9 +18,9 @@ variant found explanations for at least --min_found of its series (Anchors times
 models); the others are listed and appear in the per-dataset figure. Written to --out_dir:
   pr_sweep_points.csv     one row per (dataset, variant): method, parameter, precision,
                           coverage, length, found, explained series
-  pr_sweep.pdf/.png       (a) precision against coverage, one curve per method over its parameter;
-                          (b) precision against mean length (literals), same curves. Mean over the common datasets.
-  pr_sweep_datasets.pdf/.png  panel (a) for every dataset
+  pr_sweep.pdf/.png       left: precision against coverage, one curve per method over its parameter;
+                          right: precision against mean length (literals), same curves. Mean over the common datasets.
+  pr_sweep_datasets.pdf/.png  the left panel for every dataset
   pr_sweep_beta.pdf/.png  precision against the share of explanations with margin share beta > 0
                           (rule_analysis.margin_share: the rule's formulae alone, the others at
                           their mean, give the predicted class), over the explanations found with
@@ -49,7 +49,12 @@ METHODS = {"stlrocket": ("STLRocket", r"\alpha", "#2a78d6", "o"),
            "lore": ("LORE", "", "#8c564b", "P")}
 OTHERS = ("piaxp", "anchors", "lux")     # the methods compared with ours at its precision
 POINTS = ("lore",)                       # single points, run with their defaults (--fixed_dir)
+ALPHA = 0.95                             # our default: the precision at which the methods are compared
 INK, INK_2, GRID = "#000000", "#444444", "#d9d9d9"
+# axis labels of the averaged figure, in the paper's notation (a rule is the conjunction over j in S)
+PREC_LABEL = r"$\mathrm{Prec}(\psi, \mathcal{I}_\mathrm{test})$"
+COV_LABEL = r"$\mathrm{Cov}(\psi, \mathcal{I}_\mathrm{test})$"
+LENGTH_LABEL = r"$|\mathcal{S}|$"
 
 plt.rcParams.update({
     "font.family": "serif", "font.serif": ["cmr10"], "mathtext.fontset": "cm",
@@ -188,115 +193,92 @@ def at_precision(s: pd.DataFrame, prec: float) -> dict | None:
             "length": float(np.interp(prec, s.precision, s.length))}
 
 
+# Figure of plot_mean: (ha, va, offset in points) of the labels of the lowest and highest parameter value
+MEAN_LABELS = {"stlrocket": (("center", "top", (0, -6)), ("center", "bottom", (3, 5))),
+               "piaxp": (("right", "center", (-6, 0)), ("left", "center", (6, 0))),
+               "anchors": (("left", "center", (6, 0)), ("center", "bottom", (-3, 5))),
+               "lux": (("right", "center", (-6, 0)), ("right", "center", (-6, 0)))}
+
+
 def plot_mean(p: pd.DataFrame, datasets: list[str]):
-    """Precision against coverage, mean over datasets. Anchors and PIAXp are curves over tau and
-    delta; ours, whose test precision barely moves with alpha, is a segment with an arrow towards
-    increasing alpha. The dashed line is our mean precision over alpha; open markers are the other
-    methods at that precision, so the horizontal gaps are the coverage gained at equal precision.
-    Panel (b), sharing the precision axis, puts the same curves and matched points against the
-    mean length (literals)."""
+    """Precision against coverage (left) and against the mean length in literals (right), mean over
+    datasets, drawn at its size in the paper (7 in, the text width). The baselines are curves over
+    their parameter; ours, whose test precision barely moves with alpha, is a segment at its
+    precision for alpha = ALPHA (dashed line) with an arrow towards increasing alpha,
+    and a vertical dashed line at its coverage or length for alpha = ALPHA. The numbers on the left
+    panel are the first and last value of each parameter, whose symbol is in the legend."""
     m = mean_points(p, datasets)
-    fig, (ax, axl) = plt.subplots(1, 2, figsize=(9.2, 3.8), sharey=True, constrained_layout=True,
-                                  gridspec_kw={"width_ratios": [1.15, 1]})
-    size = lsize = 40     # marker size of panels (a) and (b)
-    for fam in OTHERS:
-        label, sym, color, marker = METHODS[fam]
-        s = m[m.family == fam].sort_values("param")
-        if s.empty:
-            continue
-        ax.plot(s.coverage, s.precision, color=color, linewidth=1.0, zorder=2)
-        ax.scatter(s.coverage, s.precision, s=size, color=color, marker=marker,
-                   edgecolor=INK, linewidth=0.4, zorder=3,
-                   label=f"{label}, ${sym} \\in [{fmt(s.param.min())}, {fmt(s.param.max())}]$")
-        # low threshold: right of and below its marker; high threshold: PIAXp's (top left) to the
-        # right, Anchors' (next to our segment) to the left and above
-        high = ("left", "center", (9, 0)) if fam == "piaxp" else ("right", "bottom", (-7, 2))
-        for r, (ha, va, xy) in ((s.iloc[0], ("left", "top", (6, -2))), (s.iloc[-1], high)):
-            ax.annotate(f"${sym}={fmt(r.param)}$", (r.coverage, r.precision), xytext=xy,
-                        textcoords="offset points", fontsize=7, color=color, ha=ha, va=va)
-        axl.plot(s.length, s.precision, color=color, linewidth=1.0, zorder=2)
-        axl.scatter(s.length, s.precision, s=lsize, color=color, marker=marker, edgecolor=INK,
-                    linewidth=0.4, zorder=3)
-        # labels right of and below the points, except Anchors' high threshold, which is next to
-        # the matched markers and our segment: above
-        high_l = ("center", "bottom", (0, 6)) if fam == "anchors" else ("left", "top", (5, -2))
-        for r, (ha, va, xy) in ((s.iloc[0], ("left", "top", (5, -2))), (s.iloc[-1], high_l)):
-            axl.annotate(f"${sym}={fmt(r.param)}$", (r.length, r.precision), xytext=xy,
-                         textcoords="offset points", fontsize=7, color=color, ha=ha, va=va)
+    fig, axes = plt.subplots(1, 2, figsize=(7, 2.6), sharey=True, layout="constrained",
+                             gridspec_kw={"width_ratios": [1.1, 1]})
+    fig.get_layout_engine().set(w_pad=0.02, h_pad=0.02, wspace=0.04)
+    size = 24
+    ours = m[m.family == "stlrocket"].sort_values("param")
+    prec = float(ours.precision[ours.param == ALPHA].iloc[0]) if len(ours) else None
+    for ax, col in zip(axes, ("coverage", "length")):
+        if prec is not None:
+            ax.axhline(prec, color=INK_2, linewidth=0.6, linestyle="--", zorder=1)
+        for fam in ("stlrocket", *OTHERS):
+            label, sym, color, marker = METHODS[fam]
+            s = m[m.family == fam].sort_values("param")
+            if s.empty:
+                continue
+            x, y = s[col].to_numpy(), s.precision.to_numpy()
+            if fam == "stlrocket":
+                x_def = float(s[col][s.param == ALPHA].iloc[0])
+                x, y = x[[0, -1]], np.array([prec, prec])
+                ax.annotate("", xy=(x[1], prec), xytext=(x[0], prec), zorder=4,
+                            arrowprops=dict(arrowstyle="-|>", color=color, linewidth=1.5, shrinkA=0, shrinkB=0))
+                # our default alpha: a tick on the arrow and (below) a dashed line at its coverage or length
+                ax.plot([x_def], [prec], marker="|", markersize=7, markeredgewidth=1.5, color=color, zorder=6)
+            else:
+                ax.plot(x, y, color=color, linewidth=1.0, zorder=2)
+            ax.scatter(x, y, s=size, color=color, marker=marker, edgecolor=INK, linewidth=0.4,
+                       zorder=5 if fam == "stlrocket" else 3, label=f"{label} (${sym}$)")
+            if col == "coverage":
+                for i, (ha, va, xy) in zip((0, -1), MEAN_LABELS[fam]):
+                    ax.annotate(f"${fmt(s.param.iloc[i])}$", (x[i], y[i]), xytext=xy, textcoords="offset points",
+                                fontsize=8, color=color, ha=ha, va=va, zorder=6)
+        for fam in POINTS:
+            label, _, color, marker = METHODS[fam]
+            r = m[m.family == fam]
+            ax.scatter(r[col], r.precision, s=size * 1.4, color=color, marker=marker, edgecolor=INK,
+                       linewidth=0.4, zorder=3, label=label if len(r) else None)
+        style_axis(ax)
+        ax.tick_params(labelsize=8.5)
+        ax.margins(x=0.06, y=0.08)
+    if prec is not None:
+        # drawn once the shared y limits are final, so that the labels sit on the axis
+        bottom = axes[0].get_ylim()[0]
+        row = ours[ours.param == ALPHA].iloc[0]
+        # the label is left of the line on the right panel, whose legend is on the right
+        for ax, col, ha, dx in zip(axes, ("coverage", "length"), ("left", "right"), (3, -3)):
+            ax.axvline(row[col], color=INK_2, linewidth=0.6, linestyle="--", zorder=1)
+            ax.annotate(rf"$\alpha = {ALPHA:g}$", (row[col], bottom), xytext=(dx, 4), textcoords="offset points",
+                        fontsize=7.5, color=INK_2, ha=ha, va="bottom", zorder=6)
+        print(f"STLRocket at alpha = {ALPHA:g}: coverage {row.coverage:.3f}, {row.length:.2f} literals")
+    ax, axl = axes
+    ax.set_xlabel(COV_LABEL, fontsize=9.5)
+    ax.set_ylabel(PREC_LABEL, fontsize=9.5)
+    axl.set_xlabel(LENGTH_LABEL, fontsize=9.5)
+    lo, hi = axl.get_xlim()
+    axl.set_xlim(lo, hi + 0.03 * (hi - lo))     # room for the legend right of the curves
+    axl.legend(loc="lower right", fontsize=7.5, ncols=2, handlelength=1.5, handletextpad=0.3,
+               columnspacing=0.6, borderpad=0.3, labelspacing=0.35)
 
     for fam in POINTS:
-        label, _, color, marker = METHODS[fam]
-        r = m[m.family == fam]
-        if r.empty:
-            continue
-        r = r.iloc[0]
-        # label below the point in (a), where PIAXp's curve passes just above it; right of it in (b)
-        for a, x, (ha, va, xy) in ((ax, r.coverage, ("center", "top", (0, -7))),
-                                   (axl, r.length, ("left", "center", (7, 0)))):
-            a.scatter([x], [r.precision], s=size * 1.4, color=color, marker=marker, edgecolor=INK,
-                      linewidth=0.4, zorder=3, label=f"{label} (defaults)" if a is ax else None)
-            a.annotate(label, (x, r.precision), xytext=xy, textcoords="offset points",
-                       fontsize=7, color=color, ha=ha, va=va)
-        print(f"{label} (defaults): precision {r.precision:.3f}, coverage {r.coverage:.2f}, "
-              f"{r.length:.1f} literals")
-
-    ours = m[m.family == "stlrocket"].sort_values("param")
-    if not ours.empty:
-        label, sym, color, marker = METHODS["stlrocket"]
-        prec = float(ours.precision.mean())
-        ax.axhline(prec, color=INK_2, linewidth=0.6, linestyle="--", zorder=1)
+        for r in m[m.family == fam].itertuples():
+            print(f"{METHODS[fam][0]} (defaults): precision {r.precision:.3f}, coverage {r.coverage:.2f}, "
+                  f"{r.length:.1f} literals")
+    if prec is not None:
         first, last = ours.iloc[0], ours.iloc[-1]
-        ax.annotate("", xy=(last.coverage, prec), xytext=(first.coverage, prec), zorder=4,
-                    arrowprops=dict(arrowstyle="-|>", color=color, linewidth=1.6, shrinkA=0, shrinkB=0))
-        ax.scatter([first.coverage, last.coverage], [prec, prec], s=size,
-                   color=color, marker=marker, edgecolor=INK, linewidth=0.4, zorder=5,
-                   label=f"{label}, ${sym} \\in [{fmt(first.param)}, {fmt(last.param)}]$")
-        ax.annotate(f"${sym}={fmt(first.param)}$", (first.coverage, prec), xytext=(0, -9),
-                    textcoords="offset points", fontsize=7, color=color, ha="center", va="top")
-        ax.annotate(f"${sym}={fmt(last.param)}$", (last.coverage, prec), xytext=(8, 3),
-                    textcoords="offset points", fontsize=7, color=color, ha="left", va="bottom")
-        axl.axhline(prec, color=INK_2, linewidth=0.6, linestyle="--", zorder=1)
-        axl.annotate("", xy=(last.length, prec), xytext=(first.length, prec), zorder=4,
-                     arrowprops=dict(arrowstyle="-|>", color=color, linewidth=1.6, shrinkA=0, shrinkB=0))
-        axl.scatter([first.length, last.length], [prec, prec], s=lsize, color=color, marker=marker,
-                    edgecolor=INK, linewidth=0.4, zorder=5)
-        axl.annotate(f"${sym}={fmt(first.param)}$", (first.length, prec), xytext=(0, -7),
-                     textcoords="offset points", fontsize=7, color=color, ha="center", va="top")
-        axl.annotate(f"${sym}={fmt(last.param)}$", (last.length, prec), xytext=(0, 5),
-                     textcoords="offset points", fontsize=7, color=color, ha="center", va="bottom")
-        lines = [f"At precision {prec:.3f}:",
-                 f"{label}: coverage {first.coverage:.2f}$\\to${last.coverage:.2f}, "
-                 f"{first.length:.1f}$\\to${last.length:.1f} literals"]
+        print(f"At precision {prec:.3f}:\nSTLRocket: coverage {first.coverage:.2f} -> {last.coverage:.2f}, "
+              f"{first.length:.1f} -> {last.length:.1f} literals")
         for fam in OTHERS:
-            if not (m.family == fam).any():
-                continue
-            name, _, c, mk = METHODS[fam]
-            q = at_precision(m[m.family == fam], prec)
-            if q is None:
-                lines.append(f"{name}: outside its precision range")
-                continue
-            ax.scatter([q["coverage"]], [prec], s=size * 1.6, facecolor="white", edgecolor=c,
-                       marker=mk, linewidth=1.2, zorder=4)
-            axl.scatter([q["length"]], [prec], s=lsize * 1.6, facecolor="white", edgecolor=c,
-                        marker=mk, linewidth=1.2, zorder=4)
-            lines.append(f"{name}: coverage {q['coverage']:.2f}, {q['length']:.1f} literals")
-        print("\n".join(lines).replace("$\\to$", " -> "))
-        ax.plot([], [], marker="o", markersize=6, markerfacecolor="white", markeredgecolor=INK_2, linestyle="--",
-                color=INK_2, linewidth=0.6, label="at our precision")
-    ax.set_xlabel("Test coverage")
-    ax.set_ylabel("Test precision")
-    lo, hi = ax.get_xlim()
-    ax.set_xlim(lo, hi + 0.06 * (hi - lo))     # room for the labels of the rightmost points
-    style_axis(ax)
-    ax.legend(loc="lower left", fontsize=7.5)
-    ax.set_title("(a) Precision and coverage", fontsize=9)
-    axl.set_xlabel("Mean length (literals)")
-    axl.tick_params(labelleft=True)
-    lo, hi = axl.get_xlim()
-    axl.set_xlim(lo, hi + 0.12 * (hi - lo))
-    style_axis(axl)
-    axl.set_title("(b) Precision and rule length", fontsize=9)
-    fig.suptitle(f"Mean over {len(datasets)} datasets", fontsize=10)
+            s = m[m.family == fam]
+            if not s.empty:
+                q = at_precision(s, prec)
+                print(f"{METHODS[fam][0]}: " + ("outside its precision range" if q is None else
+                                               f"coverage {q['coverage']:.2f}, {q['length']:.1f} literals"))
     return fig, m
 
 
@@ -307,7 +289,7 @@ def mean_points(p: pd.DataFrame, datasets: list[str]) -> pd.DataFrame:
 
 def plot_beta(p: pd.DataFrame, datasets: list[str]):
     """Precision against the share (%) of explanations with beta > 0, mean over datasets: the
-    curves of the swept methods, our segment over alpha at our mean precision (dashed line),
+    curves of the swept methods, our segment over alpha at our precision for alpha = ALPHA (dashed line),
     open markers for the swept methods at that precision, LORE as a point."""
     m = mean_points(p, datasets)
     fig, ax = plt.subplots(figsize=(4.8, 3.8), constrained_layout=True)
@@ -338,7 +320,7 @@ def plot_beta(p: pd.DataFrame, datasets: list[str]):
     ours = m[m.family == "stlrocket"].sort_values("param")
     if not ours.empty:
         label, sym, color, marker = METHODS["stlrocket"]
-        prec = float(ours.precision.mean())
+        prec = float(ours.precision[ours.param == ALPHA].iloc[0])
         first, last = ours.iloc[0], ours.iloc[-1]
         ax.axhline(prec, color=INK_2, linewidth=0.6, linestyle="--", zorder=1)
         ax.scatter(100 * ours.beta_pos, [prec] * len(ours), s=size, color=color, marker=marker,

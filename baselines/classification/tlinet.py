@@ -65,9 +65,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 from sklearn.metrics import balanced_accuracy_score
-from torcheck.stl import Atom, Eventually, Globally
+from torcheck.stl import And, Atom, Eventually, Globally, Or
 
-from .stldecisiontree import _and, _or
 from stlrocket.formula_sampler import F0
 
 # n_clauses of the candidate architectures, simplest first (CV ties go to the earlier one):
@@ -146,6 +145,16 @@ def logical(x: torch.Tensor, p: torch.Tensor, tvar: torch.Tensor) -> torch.Tenso
 def _weighted_mean_p(ps: list) -> torch.Tensor:
     """Per model (leading axis): mean over the tensors of the mean of p (1 - p)."""
     return torch.stack([(q * (1 - q)).flatten(1).mean(1) for q in ps]).mean(0)
+
+
+def _balanced(op, fs: list):
+    """op (And or Or, associative) over the formulas fs, in order, as a balanced tree: its depth is
+    log2(len(fs)), so that the recursive functions on formulas (size, text) also work on the clauses
+    of thousands of predicates of the datasets with many variables (DuckDuckGeese, PEMS-SF)."""
+    if len(fs) == 1:
+        return fs[0]
+    mid = (len(fs) + 1) // 2
+    return op(_balanced(op, fs[:mid]), _balanced(op, fs[mid:]))
 
 
 # -- the network -----------------------------------------------------------------------
@@ -304,7 +313,7 @@ class TLINet(nn.Module):
             return op(atom, left_time_bound=int(lo[k, i]), right_time_bound=int(hi[k, i]))
 
         def clause(children: list, tvar):
-            return None if not children else (_or if tvar > 0.5 else _and)(children)
+            return None if not children else _balanced(Or if tvar > 0.5 else And, children)
 
         clauses = [clause([predicate(i) for i in torch.nonzero(self.p1[k, j] >= 0.5).ravel().tolist()],
                           self.tvar_l1[k, j]) for j in range(self.p1.shape[1])]

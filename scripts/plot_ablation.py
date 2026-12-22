@@ -2,7 +2,8 @@
 """
 Plots the validation ablations of the classifier, on the 10 datasets of scripts/run_ablation.sh:
 depth x number of formulae (stage 1), Until (stage 2), the cut point read off the saved lambda
-paths (stage 3) and lasso vs ridge vs decision tree (stage 4, scripts/run_classifier_ablation.sh).
+paths (stage 3) and lasso vs ridge vs decision tree (stage 4, scripts/run_classifier_ablation.sh);
+and of the local rules: the level alpha of the Wilson bound.
 
     python scripts/plot_ablation.py --depth 2 --n_formulas 10000 [--cut_until 0] [--out_dir results/figures]
 
@@ -22,6 +23,14 @@ averages runs within a dataset first and datasets second. Writes, as PDF and PNG
                             and until_weight = --cut_until (read from --until_dir if 1)
   ablation_classifier       per dataset, validation balanced accuracy and number of formulae used
                             by lasso, ridge and the decision tree on the same bank (--clf_dir)
+  ablation_alpha            validation (a) coverage and (b) precision of the local rules of the
+                            validation series against their length, one point per alpha (--plb_dir)
+
+With --paper_dir paper-ijcai, also writes the supplementary material of the IJCAI paper:
+figures/ablation_depth_budget.pdf, figures/ablation_cut_point.pdf (best depth only),
+figures/ablation_alpha.pdf (if --plb_dir exists) and the tables
+tables/ablation_until.tex and tables/ablation_classifier.tex, and prints the paired tests over
+the datasets (two-sided Wilcoxon signed-rank on the per-dataset means) quoted in its text.
 """
 from __future__ import annotations
 
@@ -34,6 +43,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.patches import Patch
 from matplotlib.ticker import NullFormatter
+from scipy.stats import wilcoxon
 
 CHANCE = ["AtrialFibrillation", "StandWalkJump", "SelfRegulationSCP2"]
 CUT_POINTS = [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3]
@@ -123,7 +133,10 @@ def plot_depth_budget(df: pd.DataFrame):
 
 
 def plot_cut_point(cuts: pd.DataFrame, n_formulas: int, best_depth: int):
+    """One curve per depth in cuts. Several depths: log x axis, since depth 1 selects many more
+    formulae; a single depth: linear x axis, and no legend entry for the curve."""
     s = cuts[cuts.n_formulas == n_formulas]
+    single = s.depth_max.nunique() == 1
     acc = s.groupby(["depth_max", "cut_point", "dataset"]).val_balanced_accuracy.mean().groupby(level=[0, 1]).mean()
     size = s.groupby(["depth_max", "cut_point", "dataset"]).n_selected.mean().groupby(level=[0, 1]).mean()
     fig, ax = plt.subplots(figsize=(4.6, 3.3), constrained_layout=True)
@@ -131,7 +144,7 @@ def plot_cut_point(cuts: pd.DataFrame, n_formulas: int, best_depth: int):
         if depth not in acc.index.get_level_values(0):
             continue
         x, y = size[depth], acc[depth]
-        ax.plot(x, y, color=color, marker=marker, linestyle=ls, label=f"depth {depth}")
+        ax.plot(x, y, color=color, marker=marker, linestyle=ls, label=None if single else f"depth {depth}")
         ax.plot(x[1], y[1], marker=marker, markersize=7, color=color, markeredgecolor=INK,
                 markeredgewidth=1.0, linestyle="none")  # the 1-SE rule
     for c in CUT_POINTS:  # cut point values, once, on the curve of the best depth
@@ -139,12 +152,15 @@ def plot_cut_point(cuts: pd.DataFrame, n_formulas: int, best_depth: int):
                     textcoords="offset points", ha="left", fontsize=8, color=INK_2)
     ax.plot([], [], marker="o", markersize=7, color="white", markeredgecolor=INK,
             markeredgewidth=1.0, linestyle="none", label="cut point 1 (1-SE rule)")
-    ax.set_xscale("log")
-    lo, hi = ax.get_xlim()
-    nice = [m * 10 ** e for e in range(0, 6) for m in (1, 1.5, 2, 3, 5, 7.5)]
-    ax.set_xticks([t for t in nice if lo <= t <= hi], [f"{t:g}" for t in nice if lo <= t <= hi])
-    ax.xaxis.set_minor_formatter(NullFormatter())
-    ax.minorticks_off()
+    if single:
+        ax.margins(0.07, 0.1)      # room for the labels of the outer points
+    else:
+        ax.set_xscale("log")
+        lo, hi = ax.get_xlim()
+        nice = [m * 10 ** e for e in range(0, 6) for m in (1, 1.5, 2, 3, 5, 7.5)]
+        ax.set_xticks([t for t in nice if lo <= t <= hi], [f"{t:g}" for t in nice if lo <= t <= hi])
+        ax.xaxis.set_minor_formatter(NullFormatter())
+        ax.minorticks_off()
     ax.set_xlabel("Selected formulae")
     ax.set_ylabel("Validation balanced accuracy")
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncols=2)
@@ -229,11 +245,149 @@ def plot_classifier(df: pd.DataFrame):
     return fig
 
 
+def load_alpha_rows(plb_dir: Path) -> pd.DataFrame:
+    """One row per (dataset, run, alpha): the rules explaining the validation series, measured on
+    the validation set. Precision is averaged over the rules that cover at least one series of it.
+    Runs whose model is empty have no rules and are dropped."""
+    df = pd.concat([pd.read_csv(f) for f in sorted(plb_dir.glob("*.variants.csv"))], ignore_index=True)
+    df = df[(df.construction == "ordered_scan") & (df.candidates == "gxi")]
+    df = df.rename(columns={"confidence": "alpha", "val_prec_val": "precision",
+                            "val_coverage_val": "coverage", "val_length": "length"})
+    return df[["dataset", "run", "alpha", "precision", "coverage", "length"]].dropna(subset=["length"])
+
+
+def plot_alpha(df: pd.DataFrame):
+    """Both y axes span the same range, so the slopes of the two panels are comparable."""
+    x = mean_and_se(df, ["alpha"], "length").set_index("alpha")["mean"]
+    color, marker, _ = DEPTH_STYLE[1]
+    fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.0), sharex=True, constrained_layout=True)
+    stats = {c: mean_and_se(df, ["alpha"], c).set_index("alpha") for c in ("coverage", "precision")}
+    span = 1.35 * max((t["mean"] + t.se).max() - (t["mean"] - t.se).min() for t in stats.values())
+    for ax, (col, t) in zip(axes, stats.items()):
+        ax.fill_between(x, t["mean"] - t.se, t["mean"] + t.se, color=color, alpha=0.15, linewidth=0)
+        ax.plot(x, t["mean"], color=color, marker=marker)
+        ax.plot(x[0.95], t["mean"][0.95], marker=marker, markersize=7, color=color, markeredgecolor=INK,
+                markeredgewidth=1.0, linestyle="none")  # the value used everywhere else
+        for i, a in enumerate(x.index):  # alternate sides: the first values are close together
+            ax.annotate(f"{a:g}", (x[a], t["mean"][a]), xytext=(0, 9 if i % 2 else -9),
+                        textcoords="offset points", ha="center", va="bottom" if i % 2 else "top",
+                        fontsize=8, color=INK_2)
+        mid = ((t["mean"] + t.se).max() + (t["mean"] - t.se).min()) / 2
+        ax.set_ylim(mid - span / 2, mid + span / 2)
+        ax.margins(x=0.07)
+        ax.set_xlabel(r"Rule length $|\mathcal{S}|$")
+        ax.set_ylabel(f"Validation {col}")
+        style_axis(ax)
+    handles = [plt.Line2D([], [], marker=marker, markersize=7, color="white", markeredgecolor=INK,
+                          markeredgewidth=1.0, linestyle="none"), Patch(facecolor=color, alpha=0.15, linewidth=0)]
+    axes[0].legend(handles, [r"$\alpha = 0.95$", r"$\pm 1$ s.e. over runs"], loc="upper left")
+    return fig
+
+
+def print_alpha_tests(df: pd.DataFrame, ref: float = 0.95) -> None:
+    """Paired comparisons of alpha = ref with the others, on the per-dataset means over runs."""
+    g = df.groupby(["alpha", "dataset"])[["precision", "coverage", "length"]].mean()
+    for a in [a for a in sorted(df.alpha.unique()) if a != ref]:
+        for col in g.columns:
+            x, y = g.loc[ref, col], g.loc[a, col]
+            d = x - y
+            print(f"alpha {ref:g} - {a:<6g}{col:10s} {y.mean():.3f} -> {x.mean():.3f}  diff {d.mean():+.3f}  "
+                  f"{(d > 0).sum()} up {(d < 0).sum()} down  p = {wilcoxon(d).pvalue:.3f}")
+
+
+def mean_se(t: pd.DataFrame) -> tuple[float, float]:
+    """Mean over datasets of t['mean'], and its standard error over runs from t['sem']."""
+    return t["mean"].mean(), float(np.sqrt((t["sem"].fillna(0) ** 2).sum()) / len(t))
+
+
+def latex_table(caption: str, label: str, cols: str, header: list[str], rows: list[str], mean: str) -> str:
+    return "\n".join([r"\begin{table}[t]", r"\centering", r"\scriptsize", r"\setlength{\tabcolsep}{4pt}",
+                      rf"\begin{{tabular}}{{{cols}}}", r"\toprule", *header, r"\midrule", *rows,
+                      r"\midrule", mean, r"\bottomrule", r"\end{tabular}",
+                      rf"\caption{{{caption}}}", rf"\label{{{label}}}", r"\end{table}"]) + "\n"
+
+
+def until_table(df: pd.DataFrame, depth: int, n_formulas: int) -> str:
+    s = df[(df.depth_max == depth) & (df.n_formulas == n_formulas)]
+    acc = s.groupby(["dataset", "until_weight"]).val_balanced_accuracy.mean().unstack()
+    time = s.groupby(["dataset", "until_weight"]).time_feats_s.mean().unstack()
+    ratio = time[1.0] / time[0.0]
+    wide = s.pivot_table(index=["dataset", "run"], columns="until_weight", values="val_balanced_accuracy")
+    diff = (wide[1.0] - wide[0.0]).dropna().groupby("dataset").agg(["mean", "sem"])
+    rows = [f"{d} & {acc.loc[d, 0.0]:.3f} & {acc.loc[d, 1.0]:.3f} & ${diff.loc[d, 'mean']:+.3f} \\pm "
+            f"{diff.loc[d, 'sem']:.3f}$ & {ratio[d]:.1f} \\\\" for d in acc.index]
+    m, se = mean_se(diff)
+    mean = (f"Mean & {acc[0.0].mean():.3f} & {acc[1.0].mean():.3f} & ${m:+.3f} \\pm {se:.3f}$ & "
+            f"{ratio.mean():.1f} \\\\")
+    return latex_table(
+        r"Validation balanced accuracy without and with the operator $\mathbf{U}$ ($d_\text{max} = "
+        f"{depth}$, $M = 10^{{{int(np.log10(n_formulas))}}}$), mean over $10$ paired runs; difference with its "
+        r"standard error over the runs. Time: feature extraction time with the operator, relative to without.",
+        "tab:ablation_until", "lrrrr", [r"Dataset & Without & With & Difference & Time \\"], rows, mean)
+
+
+def classifier_table(df: pd.DataFrame) -> str:
+    g = df.groupby(["dataset", "classifier"])[["val_balanced_accuracy", "n_selected"]].mean().unstack()
+    clfs = list(CLASSIFIER_STYLE)
+
+    def row(name, v):
+        best = max(round(v["val_balanced_accuracy"][c], 3) for c in clfs)
+        acc = [f"{v['val_balanced_accuracy'][c]:.3f}" for c in clfs]
+        acc = [rf"\textbf{{{a}}}" if float(a) == best else a for a in acc]
+        return " & ".join([name, *acc, *(f"{v['n_selected'][c]:.0f}" for c in clfs)]) + r" \\"
+    heads = " & ".join(["Lasso", "Ridge", "Tree"] * 2)
+    return latex_table(
+        "Validation balanced accuracy (best in bold) and number of formulae used by the lasso of STLRocket, by a "
+        "ridge classifier and by a decision tree on the same bank of formulae, mean over $10$ paired runs.",
+        "tab:ablation_classifier", "lrrrrrr",
+        [r" & \multicolumn{3}{c}{Balanced accuracy} & \multicolumn{3}{c}{Formulae} \\",
+         r"\cmidrule(lr){2-4} \cmidrule(lr){5-7}", rf"Dataset & {heads} \\"],
+        [row(d, g.loc[d]) for d in g.index], row("Mean", g.mean()))
+
+
+def print_tests(df: pd.DataFrame, until: pd.DataFrame, clf: pd.DataFrame, cuts: pd.DataFrame,
+                depth: int, n_formulas: int) -> None:
+    """Paired comparisons quoted in the supplementary material, on the per-dataset means over runs."""
+    k = df.groupby(["depth_max", "n_formulas", "dataset"]).val_balanced_accuracy.mean()
+    u = until.groupby(["until_weight", "dataset"]).val_balanced_accuracy.mean()
+    c = clf.groupby(["classifier", "dataset"]).val_balanced_accuracy.mean()
+    q = cuts[(cuts.n_formulas == n_formulas) & (cuts.depth_max == depth)]
+    q = q.groupby(["cut_point", "dataset"])[["val_balanced_accuracy", "n_selected"]].mean()
+    a = q.val_balanced_accuracy
+    pairs = [(f"depth {depth} - {depth - 1}", k[depth, n_formulas], k[depth - 1, n_formulas]),
+             (f"depth {depth + 1} - {depth}", k[depth + 1, n_formulas], k[depth, n_formulas]),
+             *((f"M {m} - {n_formulas}", k[depth, m], k[depth, n_formulas])
+               for m in sorted(df.n_formulas.unique()) if m != n_formulas),
+             ("with - without until", u[1.0], u[0.0]), ("ridge - lasso", c["ridge"], c["lasso"]),
+             ("tree - lasso", c["tree"], c["lasso"]), ("cut 0 - cut 1", a[0], a[1])]
+    for name, x, y in pairs:
+        d = x - y
+        print(f"{name:24s} {y.mean():.3f} -> {x.mean():.3f}  diff {d.mean():+.3f}  {(d > 0).sum()} up "
+              f"{(d < 0).sum()} down  p = {wilcoxon(d).pvalue:.3f}")
+    print(q.groupby("cut_point").mean().round(3).to_string())
+    t = df[df.depth_max == depth].groupby(["n_formulas", "dataset"])[["time_feats_s", "n_selected"]].mean()
+    print(t.groupby("n_formulas").agg(["median", "mean"]).round(1).to_string())
+
+
+def write_paper(paper_dir: Path, df, until, clf, cuts, depth: int, n_formulas: int) -> None:
+    (paper_dir / "figures").mkdir(parents=True, exist_ok=True)
+    (paper_dir / "tables").mkdir(parents=True, exist_ok=True)
+    for name, fig in (("ablation_depth_budget", plot_depth_budget(df)),
+                      ("ablation_cut_point", plot_cut_point(cuts[cuts.depth_max == depth], n_formulas, depth))):
+        fig.savefig(paper_dir / "figures" / f"{name}.pdf", facecolor="white")
+    (paper_dir / "tables" / "ablation_until.tex").write_text(until_table(until, depth, n_formulas))
+    (paper_dir / "tables" / "ablation_classifier.tex").write_text(classifier_table(clf))
+    print(f"wrote the ablation figures and tables to {paper_dir}")
+    print_tests(df, until, clf, cuts, depth, n_formulas)
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--paper_dir", type=Path, help="also write the figures and tables of the IJCAI paper there")
     ap.add_argument("--res_dir", default="results/ablation/depth_budget", help="stage 1: depth x M")
     ap.add_argument("--until_dir", default="results/ablation/until", help="stage 2: Until")
     ap.add_argument("--clf_dir", default="results/ablation/classifier", help="stage 4: classifiers")
+    ap.add_argument("--plb_dir", type=Path, default="results/ablation/plb", help="alpha of the local rules")
     ap.add_argument("--out_dir", default="results/figures")
     ap.add_argument("--depth", type=int, default=2, help="best depth d* of stage 1")
     ap.add_argument("--n_formulas", type=int, default=10000, help="best M* of stage 1")
@@ -257,10 +411,19 @@ def main():
                                                        args.n_formulas, args.depth)
     if clf_dir.is_dir():
         figures["ablation_classifier"] = plot_classifier(load_classifier_rows(clf_dir))
+    if args.plb_dir.is_dir():
+        figures["ablation_alpha"] = plot_alpha(load_alpha_rows(args.plb_dir))
     for name, fig in figures.items():
         for ext in ("pdf", "png"):
             fig.savefig(out_dir / f"{name}.{ext}", dpi=200, facecolor="white")
         print(f"wrote {out_dir / name}.{{pdf,png}}")
+    if args.paper_dir:
+        write_paper(args.paper_dir, load_rows(res_dir), load_rows(until_dir), load_classifier_rows(clf_dir),
+                    load_cut_points(res_dir), args.depth, args.n_formulas)
+        if args.plb_dir.is_dir():
+            alpha = load_alpha_rows(args.plb_dir)
+            plot_alpha(alpha).savefig(args.paper_dir / "figures" / "ablation_alpha.pdf", facecolor="white")
+            print_alpha_tests(alpha)
 
 
 if __name__ == "__main__":

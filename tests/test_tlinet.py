@@ -178,6 +178,21 @@ def test_multiclass_and_chunking():
     assert set(tl.TLINetClassifier(None, tl.TLINetConfig(epochs=5)).fit(X, labels).predict(X)) <= {"a", "b", "c"}
 
 
+def test_many_variables():
+    """Formulas over thousands of predicates (DuckDuckGeese has 1345 variables): no RecursionError."""
+    rng = np.random.default_rng(0)
+    X, y = rng.standard_normal((12, 1345, 10)), np.arange(12) % 3
+    for m in (None, 2):
+        clf = tl.TLINetClassifier(m, tl.TLINetConfig(epochs=1), 0).fit(X, y)
+        if m is not None:
+            clf.model_.p2.data.fill_(1.0)       # keep both clauses, whatever one epoch learned
+        kept = (clf.model_.p1 >= 0.5).sum((1, 2)).tolist()
+        assert min(kept) > 1000
+        # an operator and an atom per predicate, and one And/Or less than the predicates
+        assert clf.formula_sizes() == [3 * n - 1 for n in kept]
+        assert len(clf.to_json()["models"]) == 3
+
+
 def test_ovr_targets():
     y = np.array([0, 0, 0, 1, 2, 2])
     Y, W, models = tl.ovr_targets(y, 3)

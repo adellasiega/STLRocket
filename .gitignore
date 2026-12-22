@@ -5,7 +5,7 @@ env/
 *.swp
 
 # Paper: its own git repo, synced with Overleaf
-paper/
+draft/
 paper-ijcai/
 # Prsentation: same
 presentation/
