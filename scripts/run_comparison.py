@@ -10,6 +10,11 @@ a stratified resample with the same train size and train class counts.
 
     python scripts/run_comparison.py --datasets ERing --runs 0 1 [--methods stlrocket minirocket ...]
 
+multirockethydra, catch22, rocket, quant and rdst are trained with class_weight="balanced", as
+the evaluation is on balanced accuracy (--aeon_class_weight none: aeon's default, unweighted).
+Their other parameters are aeon's defaults; the ridge penalty is still chosen by the default
+criterion of RidgeClassifierCV, not by balanced accuracy.
+
 Methods (METHODS):
   stlrocket          the pipeline of the experiments: formula bank (depth, M) and lasso
                      (classifier.train_classifier: no intercept, balanced weights,
@@ -24,7 +29,7 @@ Methods (METHODS):
                      in the feature map and from stlrocket only in the classifier
   minirocket         aeon MiniRocketClassifier, default parameters; series shorter than 9
                      time steps (PenDigits) are zero-padded to 9 (ROCKET_MIN_LENGTH)
-  multirockethydra   aeon MultiRocketHydraClassifier, default parameters; series zero-padded
+  multirockethydra   aeon MultiRocketHydraClassifier, balanced class weights; series zero-padded
                      to 10 (MULTIROCKET_MIN_LENGTH)
   mrseql             aeon MrSEQLClassifier, default parameters; univariate only, so on
                      multivariate data one MrSEQL per channel, fitted in parallel, with
@@ -40,13 +45,13 @@ Methods (METHODS):
                      standardized with its class-balanced train mean and std, as the STL
                      features (constant features set to 0), then exactly the lasso of
                      stlrocket; only the feature map differs
-  catch22            aeon Catch22Classifier, default parameters (catch24 features per channel,
+  catch22            aeon Catch22Classifier, balanced class weights (catch24 features per channel,
                      random forest)
-  rocket             aeon RocketClassifier, default parameters (10000 kernels, ridge); series
+  rocket             aeon RocketClassifier, balanced class weights (10000 kernels, ridge); series
                      zero-padded to 9 (ROCKET_MIN_LENGTH)
-  quant              aeon QUANTClassifier, default parameters (quantiles of dyadic intervals,
+  quant              aeon QUANTClassifier, balanced class weights (quantiles of dyadic intervals,
                      extra trees; one core, aeon exposes no n_jobs)
-  rdst               aeon RDSTClassifier, default parameters (10000 random dilated shapelets, ridge)
+  rdst               aeon RDSTClassifier, balanced class weights (10000 random dilated shapelets, ridge)
   tlinet             TLINet, after Li, Cai, Vasile and Tron 2023 (baselines.classification.tlinet): STL formula
                      learned end to end by gradient descent, 3 predicates per variable, one-vs-rest
                      with class-balanced hinge, prediction by the authors' evaluation of the hard
@@ -310,29 +315,36 @@ def make_minirocket(ctx):
     return MiniRocketClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
 
 
+def class_weight(ctx) -> dict:
+    """The class_weight argument of the aeon baselines (--aeon_class_weight), also recorded in
+    their json; results without this field were trained without class weights."""
+    cw = ctx["args"].aeon_class_weight
+    return {"class_weight": None if cw == "none" else cw}
+
+
 def make_multirockethydra(ctx):
     from aeon.classification.convolution_based import MultiRocketHydraClassifier
-    return MultiRocketHydraClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
+    return MultiRocketHydraClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"], **class_weight(ctx)), class_weight(ctx)
 
 
 def make_catch22(ctx):
     from aeon.classification.feature_based import Catch22Classifier
-    return Catch22Classifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
+    return Catch22Classifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"], **class_weight(ctx)), class_weight(ctx)
 
 
 def make_rocket(ctx):
     from aeon.classification.convolution_based import RocketClassifier
-    return RocketClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
+    return RocketClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"], **class_weight(ctx)), class_weight(ctx)
 
 
 def make_quant(ctx):
     from aeon.classification.interval_based import QUANTClassifier
-    return QUANTClassifier(random_state=ctx["seed"]), {}
+    return QUANTClassifier(random_state=ctx["seed"], **class_weight(ctx)), class_weight(ctx)
 
 
 def make_rdst(ctx):
     from aeon.classification.shapelet_based import RDSTClassifier
-    return RDSTClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"]), {}
+    return RDSTClassifier(n_jobs=ctx["n_jobs"], random_state=ctx["seed"], **class_weight(ctx)), class_weight(ctx)
 
 
 def _channel_proba(make, X_tr, y_tr, X_te):
@@ -482,6 +494,8 @@ def main():
     p.add_argument("--roge_ng", type=int, default=3, help="roge: generations")
     p.add_argument("--roge_ne_max", type=int, default=54,
                    help="roge: population cap (templates sampled when they exceed it)")
+    p.add_argument("--aeon_class_weight", choices=("balanced", "none"), default="balanced",
+                   help="class weights of multirockethydra, catch22, rocket, quant and rdst (none: aeon's default)")
     p.add_argument("--resample", action="store_true",
                    help="run r on resample r of the dataset (0: the official split) instead of the official split")
     p.add_argument("--feature_cache", default=None, help="directory where STL feature matrices are saved and reused")
